@@ -13,6 +13,10 @@ import {
   processCheckoutFailure,
 } from "./checkout-lifecycle.service.js";
 
+import {
+  processSubscriptionRenewal,
+} from "./subscription-renewal.service.js";
+
 export const handleStripeWebhook: RequestHandler = async (
   req,
   res,
@@ -69,6 +73,7 @@ export const handleStripeWebhook: RequestHandler = async (
     }
 
     switch (event.type) {
+      // Initial Premium payment
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
         const checkout = event.data.object;
@@ -104,6 +109,7 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
+      // Expired Checkout
       case "checkout.session.expired": {
         const result = await processCheckoutFailure(
           event.data.object,
@@ -118,6 +124,7 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
+      // Failed Checkout payment
       case "checkout.session.async_payment_failed": {
         const result = await processCheckoutFailure(
           event.data.object,
@@ -132,7 +139,22 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
-      case "invoice.paid":
+      // Automatic Premium subscription renewal
+      case "invoice.paid": {
+        const result = await processSubscriptionRenewal(
+          event,
+          event.data.object
+        );
+
+        res.status(200).json({
+          received: true,
+          data: result,
+        });
+
+        return;
+      }
+
+      // Remaining subscription lifecycle events
       case "invoice.payment_failed":
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
@@ -147,6 +169,7 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
+      // Ignore unrelated Stripe events
       default: {
         res.status(200).json({
           received: true,

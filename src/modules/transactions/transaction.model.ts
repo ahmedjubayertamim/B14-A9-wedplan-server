@@ -61,6 +61,13 @@ const transactionSchema = new Schema<ITransaction>(
       index: true,
     },
 
+    // Prevent duplicate invoice transactions
+    stripeInvoiceId: {
+      type: String,
+      unique: true,
+      sparse: true,
+    },
+
     status: {
       type: String,
       enum: TRANSACTION_STATUSES,

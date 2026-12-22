@@ -26,6 +26,8 @@ export interface ITransaction {
 
   stripeCustomerId?: string;
 
+  stripeInvoiceId?: string;
+
   status: TransactionStatus;
 
   paidAt?: Date;
