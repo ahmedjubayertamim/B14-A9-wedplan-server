@@ -25,6 +25,15 @@ export const getAuthDatabase = (): Db => {
   return database;
 };
 
+// Access the existing MongoDB client for atomic transactions
+export const getAuthMongoClient = (): MongoClient => {
+  if (!database) {
+    throw new Error("Better Auth database is not connected.");
+  }
+
+  return client;
+};
+
 export const closeAuthDatabase = async (): Promise<void> => {
   await client.close();
   database = null;
