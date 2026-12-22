@@ -9,6 +9,10 @@ import {
   processCheckoutPayment,
 } from "./stripe-webhook.service.js";
 
+import {
+  processCheckoutFailure,
+} from "./checkout-lifecycle.service.js";
+
 export const handleStripeWebhook: RequestHandler = async (
   req,
   res,
@@ -78,8 +82,6 @@ export const handleStripeWebhook: RequestHandler = async (
           return;
         }
 
-        // Delayed payment methods must finish payment
-        // before Premium can be activated.
         if (checkout.payment_status !== "paid") {
           res.status(200).json({
             received: true,
@@ -102,10 +104,34 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
-      // These payment lifecycle events will be
-      // implemented in the next step.
-      case "checkout.session.expired":
-      case "checkout.session.async_payment_failed":
+      case "checkout.session.expired": {
+        const result = await processCheckoutFailure(
+          event.data.object,
+          "Expired"
+        );
+
+        res.status(200).json({
+          received: true,
+          data: result,
+        });
+
+        return;
+      }
+
+      case "checkout.session.async_payment_failed": {
+        const result = await processCheckoutFailure(
+          event.data.object,
+          "Failed"
+        );
+
+        res.status(200).json({
+          received: true,
+          data: result,
+        });
+
+        return;
+      }
+
       case "invoice.paid":
       case "invoice.payment_failed":
       case "customer.subscription.updated":
