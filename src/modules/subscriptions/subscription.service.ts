@@ -8,6 +8,10 @@ import {
   isDuplicateKeyError,
 } from "./subscription.errors.js";
 
+import {
+  recoverPendingCheckout,
+} from "./subscription-recovery.service.js";
+
 interface CheckoutVendor {
   id: string;
   email: string;
@@ -18,10 +22,29 @@ export const createPremiumCheckoutSession = async (
 ) => {
   const stripe = getStripe();
 
-  // Ensure database indexes are initialized
+  // Ensure database indexes exist
   await Transaction.init();
 
-  // Prevent duplicate pending transactions
+  // Recover an existing pending Checkout
+  const recovered = await recoverPendingCheckout(
+    vendor.id
+  );
+
+  // Resume an existing open Checkout Session
+  if (recovered?.state === "open") {
+    return {
+      transactionId: recovered.transactionId,
+      sessionId: recovered.sessionId,
+      checkoutUrl: recovered.checkoutUrl,
+    };
+  }
+
+  // Prevent duplicate payments while processing
+  if (recovered?.state === "processing") {
+    throw new CheckoutAlreadyPendingError();
+  }
+
+  // Create a new pending transaction
   const transaction = await Transaction.create({
     vendorId: vendor.id,
     plan: PREMIUM_PLAN.id,
@@ -93,7 +116,7 @@ export const createPremiumCheckoutSession = async (
     }
   );
 
-  // Store Stripe session reference
+  // Save Stripe session reference
   transaction.stripeSessionId = session.id;
 
   await transaction.save();

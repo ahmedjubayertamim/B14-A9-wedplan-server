@@ -27,6 +27,7 @@ import {
 
 import { createUploadRouter } from "./routes/upload.routes.js";
 import { createSubscriptionRouter } from "./routes/subscription.routes.js";
+import { createStripeWebhookRouter } from "./routes/stripe-webhook.routes.js";
 
 export const createApp = (auth: ReturnType<typeof createAuth>) => {
   const app = express();
@@ -45,6 +46,13 @@ export const createApp = (auth: ReturnType<typeof createAuth>) => {
 
   // Better Auth routes
   app.all("/api/auth/{*any}", toNodeHandler(auth));
+
+  // Stripe webhook routes
+  // Must be registered before JSON body parsing
+  app.use(
+    "/api/webhooks/stripe",
+    createStripeWebhookRouter()
+  );
 
   // Body parsers
   app.use(express.json());
