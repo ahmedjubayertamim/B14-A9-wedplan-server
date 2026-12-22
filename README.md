@@ -57,6 +57,42 @@ guide](https://better-auth.com/docs/authentication/google) for provider details.
   `POST /api/auth/update-user` endpoint using the Better Auth session.
 - Admin authorization diagnostic: `GET /api/admin/check`
 
+## Service Management API
+
+Public service browsing:
+
+- `GET /api/services` supports `search`, `category`, `location`, `sort`
+  (`price_asc`, `price_desc`, or `newest`), `page`, and `limit` (maximum 50).
+- `GET /api/services/featured` returns up to six newest approved, active
+  services; it does not create placeholder records.
+- `GET /api/services/:id` requires a verified Bearer JWT. Customers can view
+  available services; vendors can also view their own unavailable services.
+
+Vendor operations require the Vendor role and verified identity:
+
+- `GET /api/vendor/services`
+- `POST /api/vendor/services`
+- `PATCH /api/vendor/services/:id`
+- `DELETE /api/vendor/services/:id`
+- `PATCH /api/vendor/services/:id/availability`
+
+New services start as Pending and active. Changes to service details return a
+service to Pending review. Vendor and Admin deletes are soft deletes so service
+IDs remain available to future booking references.
+
+Admin moderation requires the Admin role:
+
+- `GET /api/admin/services` supports status, availability, category, location,
+  name search, sorting, and bounded pagination.
+- `PATCH /api/admin/services/:id/status` accepts `Approved` or `Rejected`.
+- `DELETE /api/admin/services/:id`
+
+Only services that are both Approved and active consume a plan slot. Free
+vendors are limited to three such services; Premium vendors need an unexpired
+subscription. Admin approval and vendor reactivation use an atomic per-vendor
+counter within a MongoDB transaction. Configure MongoDB as a replica set (as
+with MongoDB Atlas) for these transactional operations.
+
 ## Verification commands
 
 ```powershell
