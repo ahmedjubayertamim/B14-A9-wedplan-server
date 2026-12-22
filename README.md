@@ -93,6 +93,125 @@ subscription. Admin approval and vendor reactivation use an atomic per-vendor
 counter within a MongoDB transaction. Configure MongoDB as a replica set (as
 with MongoDB Atlas) for these transactional operations.
 
+## Booking Management API
+
+Customer endpoints require a verified Bearer JWT and the Customer role:
+
+- `POST /api/customer/bookings`
+- `GET /api/customer/bookings` supports `status`, `page`, and `limit` (maximum
+  50).
+- `GET /api/customer/bookings/:id`
+- `PATCH /api/customer/bookings/:id/cancel`
+
+Create a booking with a date-only ISO calendar date:
+
+```http
+POST /api/customer/bookings
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{
+  "serviceId": "<approved-service-object-id>",
+  "eventDate": "2030-10-12",
+  "eventLocation": "Dhaka",
+  "message": "Please share your wedding photography availability."
+}
+```
+
+The API derives `customerId` from the verified identity and `vendorId` from
+the selected service. The response includes the booking, its `Pending` status,
+and a service summary:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "<booking-object-id>",
+    "serviceId": "<service-object-id>",
+    "vendorId": "<better-auth-vendor-id>",
+    "customerId": "<better-auth-customer-id>",
+    "eventDate": "2030-10-12",
+    "eventLocation": "Dhaka",
+    "message": "Please share your wedding photography availability.",
+    "status": "Pending",
+    "service": {
+      "id": "<service-object-id>",
+      "serviceName": "Wedding Photography",
+      "category": "Photography & Videography"
+    }
+  }
+}
+```
+
+Vendor endpoints require a verified Bearer JWT and the Vendor role:
+
+- `GET /api/vendor/bookings` supports `status`, `page`, and `limit`.
+- `GET /api/vendor/bookings/:id`
+- `PATCH /api/vendor/bookings/:id/accept`
+- `PATCH /api/vendor/bookings/:id/reject`
+
+Vendor booking views include the related service and customer name/image. They
+do not expose customer email or other account credentials. Both customer and
+vendor list responses include `items` and pagination metadata. A vendor detail
+response includes:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "<booking-object-id>",
+    "eventDate": "2030-10-12",
+    "eventLocation": "Dhaka",
+    "message": "Please share your wedding photography availability.",
+    "status": "Pending",
+    "customer": {
+      "id": "<better-auth-customer-id>",
+      "name": "Customer Name",
+      "image": null
+    },
+    "service": {
+      "id": "<service-object-id>",
+      "serviceName": "Wedding Photography"
+    }
+  }
+}
+```
+
+The only allowed state transitions are:
+
+| From | To | Authorized actor |
+|---|---|---|
+| Pending | Accepted | Owner Vendor |
+| Pending | Rejected | Owner Vendor |
+| Pending | Cancelled | Booking Customer |
+
+Accepted, Rejected, and Cancelled are terminal. Transitions use conditional
+atomic updates, so concurrent decisions cannot both succeed. Customers can
+read/cancel only their own bookings; Vendors can read/process only bookings
+for their own service listings. Blocked accounts are rejected by the shared
+authentication middleware.
+
+`eventDate` must be a valid `YYYY-MM-DD` date and is stored at midnight UTC.
+This date-only policy avoids client timezone offsets changing the booking day.
+An active duplicate is a Pending or Accepted booking for the same customer,
+service, and normalized event date. An application pre-check gives a clear
+error, and a partial unique MongoDB index enforces the rule under concurrent
+requests. Rejected and Cancelled records no longer occupy that unique key, so
+the customer may request the same service/date again. Duplicate and conflicting
+state requests return HTTP 409.
+
+Bookings store the Service ObjectId and Better Auth customer/vendor IDs
+directly; no second User collection is created. Services are soft-deleted, so
+historical service references remain resolvable. A service becoming inactive,
+rejected, or deleted blocks new bookings but does not silently alter existing
+bookings: Pending requests remain Pending and may still be accepted or rejected
+by their Vendor, while Accepted bookings remain Accepted.
+
+Booking integration tests use an isolated in-memory MongoDB replica set and
+Better Auth's in-memory adapter. They do not connect to production data. Real
+Atlas integration, Admin CLI verification against a dedicated test database,
+and live Google OAuth callback testing remain pending.
+
 ## Verification commands
 
 ```powershell
@@ -100,3 +219,8 @@ npm run typecheck
 npm run build
 npm test
 ```
+
+Latest backend verification: `npm run typecheck`, `npm run build`, and
+`npm test` passed; the test suite reported 37 passing authentication, service,
+and booking tests. `git diff --check` also passed. MongoDB tests use isolated
+in-memory replica sets; they do not verify the production Atlas deployment.

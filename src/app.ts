@@ -12,6 +12,8 @@ import {
 import { createAdminServiceRouter } from "./routes/admin-service.routes.js";
 import { createServiceRouter } from "./routes/service.routes.js";
 import { createVendorServiceRouter } from "./routes/vendor-service.routes.js";
+import { createCustomerBookingRouter } from "./routes/customer-booking.routes.js";
+import { createVendorBookingRouter } from "./routes/vendor-booking.routes.js";
 
 export const createApp = (auth: ReturnType<typeof createAuth>) => {
   const app = express();
@@ -64,6 +66,8 @@ export const createApp = (auth: ReturnType<typeof createAuth>) => {
   app.use("/api/services", createServiceRouter(auth));
   app.use("/api/vendor/services", createVendorServiceRouter(auth));
   app.use("/api/admin/services", createAdminServiceRouter(auth));
+  app.use("/api/customer/bookings", createCustomerBookingRouter(auth));
+  app.use("/api/vendor/bookings", createVendorBookingRouter(auth));
 
   app.use(errorHandler);
 
