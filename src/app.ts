@@ -26,6 +26,7 @@ import {
 } from "./routes/dashboard.routes.js";
 
 import { createUploadRouter } from "./routes/upload.routes.js";
+import { createSubscriptionRouter } from "./routes/subscription.routes.js";
 
 export const createApp = (auth: ReturnType<typeof createAuth>) => {
   const app = express();
@@ -98,6 +99,12 @@ export const createApp = (auth: ReturnType<typeof createAuth>) => {
 
   // Image upload routes
   app.use("/api/uploads", createUploadRouter(auth));
+
+  // Vendor subscription routes
+  app.use(
+    "/api/vendor/subscription",
+    createSubscriptionRouter(auth)
+  );
 
   // Centralized error handling
   app.use(errorHandler);
