@@ -440,6 +440,31 @@ test("Only approved, active, non-deleted services can receive new bookings", asy
   );
 });
 
+test("Blocked Vendors cannot receive new booking requests", async () => {
+  await resetData();
+  const customer = await register("Blocked Owner Customer", "customer");
+  const vendor = await register("Blocked Service Vendor", "vendor");
+  const serviceId = await createApprovedService(vendor);
+  const context = await auth.$context;
+
+  await context.internalAdapter.updateUser(vendor.id, { isBlocked: true });
+  try {
+    const unavailable = await createBooking(
+      customer.token,
+      bookingInput(serviceId)
+    );
+    assert.equal(unavailable.status, 404);
+  } finally {
+    await context.internalAdapter.updateUser(vendor.id, { isBlocked: false });
+  }
+
+  const availableAgain = await createBooking(
+    customer.token,
+    bookingInput(serviceId)
+  );
+  assert.equal(availableAgain.status, 201);
+});
+
 test("Database uniqueness prevents duplicate active bookings, including concurrent requests", async () => {
   await resetData();
   const customer = await register("Duplicate Customer", "customer");

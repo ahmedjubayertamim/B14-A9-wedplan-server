@@ -141,6 +141,7 @@ const buildBookingFilter = (
 });
 
 export const createCustomerBooking = async (
+  auth: Auth,
   customer: AuthenticatedUser,
   input: CreateBookingInput
 ) => {
@@ -170,6 +171,20 @@ export const createCustomerBooking = async (
       403,
       "SELF_BOOKING_NOT_ALLOWED",
       "Vendors cannot book their own services."
+    );
+  }
+
+  const { internalAdapter } = await auth.$context;
+  const vendor = await internalAdapter.findUserById(service.vendorId);
+  if (
+    !vendor ||
+    readField(vendor, "role") !== "vendor" ||
+    readField(vendor, "isBlocked") === true
+  ) {
+    throw new HttpError(
+      404,
+      "SERVICE_UNAVAILABLE",
+      "The selected service is not available for booking."
     );
   }
 

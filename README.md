@@ -212,6 +212,72 @@ Better Auth's in-memory adapter. They do not connect to production data. Real
 Atlas integration, Admin CLI verification against a dedicated test database,
 and live Google OAuth callback testing remain pending.
 
+## Admin User Management API
+
+All endpoints require a verified Bearer JWT for a live, unblocked Admin
+account:
+
+- `GET /api/admin/users` lists users with `search`, `searchField` (`name` or
+  `email`), `role` (`customer`, `vendor`, or `admin`), `blocked` (`true` or
+  `false`), `page`, and `limit` filters. Page size is capped at 50 and page
+  values at 100,000.
+- `GET /api/admin/users/:id` returns a safe account summary.
+- `PATCH /api/admin/users/:id/block` blocks or unblocks a Customer or Vendor.
+
+Block an account:
+
+```http
+PATCH /api/admin/users/<better-auth-user-id>/block
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{ "blocked": true }
+```
+
+Set `blocked` to `false` to unblock. Listing and details return only identity,
+role, blocked state, business name, subscription summary, and creation time;
+password hashes, accounts, and sessions are never returned. Admin accounts
+cannot be blocked or changed through this endpoint. Blocking updates the
+Better Auth user record and revokes all existing Better Auth sessions. API
+requests also check the live blocked state, so existing JWTs are rejected
+immediately. A blocked Vendor's services cannot receive new booking requests;
+existing bookings remain unchanged.
+
+Example list response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "id": "<better-auth-user-id>",
+        "name": "Vendor Name",
+        "email": "vendor@example.com",
+        "image": null,
+        "role": "vendor",
+        "isBlocked": false,
+        "businessName": "Example Studio",
+        "subscriptionPlan": "free",
+        "subscriptionExpiresAt": null,
+        "createdAt": "2030-01-02T03:04:05.000Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 12,
+      "total": 1,
+      "pages": 1
+    }
+  }
+}
+```
+
+User operations use Better Auth's existing user store and internal adapter;
+WedPlan does not create a second user collection. Customer and Vendor identity
+and role values are taken from the live database record, never from request
+fields.
+
 ## Verification commands
 
 ```powershell
@@ -221,6 +287,7 @@ npm test
 ```
 
 Latest backend verification: `npm run typecheck`, `npm run build`, and
-`npm test` passed; the test suite reported 37 passing authentication, service,
-and booking tests. `git diff --check` also passed. MongoDB tests use isolated
-in-memory replica sets; they do not verify the production Atlas deployment.
+`npm test` passed; the test suite reported 39 passing authentication, service,
+and booking tests, including Admin user management and blocked-Vendor booking
+protection. MongoDB tests use isolated in-memory replica sets; they do not
+verify the production Atlas deployment.

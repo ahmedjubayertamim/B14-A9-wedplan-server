@@ -18,7 +18,7 @@ export const createCustomerBookingRouter = (auth: Auth): Router => {
   const requireAuth = createRequireAuth(auth);
 
   router.use(requireAuth, requireCustomer);
-  router.post("/", postCustomerBooking);
+  router.post("/", postCustomerBooking(auth));
   router.get("/", getCustomerBookingList);
   router.get("/:id", getCustomerBookingById);
   router.patch("/:id/cancel", patchCustomerBookingCancellation);

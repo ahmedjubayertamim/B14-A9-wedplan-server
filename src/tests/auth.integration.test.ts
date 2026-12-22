@@ -107,6 +107,9 @@ let vendorJWT = "";
 let customerId = "";
 let customerCookie = "";
 let customerJWT = "";
+let adminId = "";
+let adminCookie = "";
+let adminJWT = "";
 
 after(async () => {
   await new Promise<void>((resolve, reject) => {
@@ -474,10 +477,10 @@ test("Admin initialization is idempotent and refuses to promote existing users",
     credentials.email,
     { includeAccounts: true }
   );
+  assert.ok(admin);
+  adminId = admin.user.id;
   assert.equal(
-    admin
-      ? Object.getOwnPropertyDescriptor(admin.user, "role")?.value
-      : undefined,
+    Object.getOwnPropertyDescriptor(admin.user, "role")?.value,
     "admin"
   );
 
@@ -504,14 +507,110 @@ test("Admin initialization is idempotent and refuses to promote existing users",
     },
   });
   assert.equal(login.status, 200);
+  adminCookie = cookieFrom(login);
   const tokenResponse = await callAuth("/token", {
-    cookie: cookieFrom(login),
+    cookie: adminCookie,
   });
   const tokenData = await tokenResponse.json() as { token: string };
+  adminJWT = tokenData.token;
   const adminRoute = await fetch(`${baseURL}/api/admin/check`, {
-    headers: { authorization: `Bearer ${tokenData.token}` },
+    headers: { authorization: `Bearer ${adminJWT}` },
   });
   assert.equal(adminRoute.status, 200);
+});
+
+test("Admin user listing, details, blocking, session revocation, and unblocking are protected", async () => {
+  const adminRequest = (
+    path: string,
+    options: { method?: string; body?: unknown; token?: string } = {}
+  ) => fetch(`${baseURL}/api/admin/users${path}`, {
+    method: options.method ?? (options.body ? "PATCH" : "GET"),
+    headers: {
+      ...(options.token ?? adminJWT
+        ? { authorization: `Bearer ${options.token ?? adminJWT}` }
+        : {}),
+      ...(options.body !== undefined
+        ? { "content-type": "application/json" }
+        : {}),
+    },
+    ...(options.body !== undefined
+      ? { body: JSON.stringify(options.body) }
+      : {}),
+  });
+
+  const list = await adminRequest(
+    "?search=vendor-auth-test&searchField=email&role=vendor&page=1&limit=1"
+  );
+  assert.equal(list.status, 200);
+  const listData = await list.json() as {
+    data: {
+      items: Array<Record<string, unknown> & { id: string; isBlocked: boolean }>;
+      pagination: { page: number; limit: number; total: number };
+    };
+  };
+  assert.equal(listData.data.pagination.total, 1);
+  assert.equal(listData.data.pagination.limit, 1);
+  assert.equal(listData.data.items[0]?.id, vendorId);
+  assert.equal(listData.data.items[0]?.isBlocked, false);
+  assert.equal("password" in (listData.data.items[0] ?? {}), false);
+  assert.equal("accounts" in (listData.data.items[0] ?? {}), false);
+
+  const details = await adminRequest(`/${vendorId}`);
+  assert.equal(details.status, 200);
+  const detailData = await details.json() as {
+    data: { id: string; role: string; email: string };
+  };
+  assert.equal(detailData.data.id, vendorId);
+  assert.equal(detailData.data.role, "vendor");
+  assert.equal(detailData.data.email, "vendor-auth-test@example.com");
+  assert.equal((await adminRequest("/missing-user")).status, 404);
+  assert.equal((await adminRequest("?limit=1000")).status, 400);
+  assert.equal((await adminRequest("?role=superadmin")).status, 400);
+  assert.equal((await adminRequest("/", { token: customerJWT })).status, 403);
+
+  const blocked = await adminRequest(`/${vendorId}/block`, {
+    method: "PATCH",
+    body: { blocked: true },
+  });
+  assert.equal(blocked.status, 200);
+  const blockedData = await blocked.json() as {
+    data: { isBlocked: boolean };
+  };
+  assert.equal(blockedData.data.isBlocked, true);
+
+  const blockedFilter = await adminRequest("?role=vendor&blocked=true");
+  const blockedList = await blockedFilter.json() as {
+    data: { pagination: { total: number }; items: Array<{ id: string }> };
+  };
+  assert.equal(blockedList.data.pagination.total, 1);
+  assert.equal(blockedList.data.items[0]?.id, vendorId);
+
+  const protectedAPI = await fetch(`${baseURL}/api/me`, {
+    headers: { authorization: `Bearer ${vendorJWT}` },
+  });
+  assert.equal(protectedAPI.status, 403);
+  const revokedSession = await callAuth("/get-session", { cookie: vendorCookie });
+  assert.equal(revokedSession.status, 200);
+  assert.equal(await revokedSession.json(), null);
+
+  const blockAdmin = await adminRequest(`/${adminId}/block`, {
+    method: "PATCH",
+    body: { blocked: true },
+  });
+  assert.equal(blockAdmin.status, 403);
+
+  const unblocked = await adminRequest(`/${vendorId}/block`, {
+    method: "PATCH",
+    body: { blocked: false },
+  });
+  assert.equal(unblocked.status, 200);
+  const unblockedData = await unblocked.json() as {
+    data: { isBlocked: boolean };
+  };
+  assert.equal(unblockedData.data.isBlocked, false);
+  const stillRevoked = await callAuth("/get-session", { cookie: vendorCookie });
+  assert.equal(stillRevoked.status, 200);
+  assert.equal(await stillRevoked.json(), null);
 });
 
 test("resource ownership compares the resource owner with verified identity", () => {

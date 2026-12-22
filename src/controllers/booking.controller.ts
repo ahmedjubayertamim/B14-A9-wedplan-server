@@ -68,18 +68,19 @@ const parseBookingId = (
   return params.id;
 };
 
-export const postCustomerBooking: RequestHandler = async (req, res) => {
-  const customer = getAuthenticatedUser(req, res);
-  if (!customer) {
-    return;
-  }
-  const input = parseInput(createBookingSchema, req.body, res);
-  if (!input) {
-    return;
-  }
-  const booking = await createCustomerBooking(customer, input);
-  res.status(201).json({ success: true, data: booking });
-};
+export const postCustomerBooking = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const customer = getAuthenticatedUser(req, res);
+    if (!customer) {
+      return;
+    }
+    const input = parseInput(createBookingSchema, req.body, res);
+    if (!input) {
+      return;
+    }
+    const booking = await createCustomerBooking(auth, customer, input);
+    res.status(201).json({ success: true, data: booking });
+  };
 
 export const getCustomerBookingList: RequestHandler = async (req, res) => {
   const customer = getAuthenticatedUser(req, res);
