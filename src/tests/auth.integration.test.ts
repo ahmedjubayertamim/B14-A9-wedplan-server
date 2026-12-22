@@ -1,0 +1,536 @@
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:net";
+import test, { after } from "node:test";
+import express from "express";
+import { memoryAdapter } from "better-auth/adapters/memory";
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+
+process.env.NODE_ENV = "test";
+process.env.PORT = "5000";
+process.env.CLIENT_URL = "http://localhost:3000";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/wedplan_auth_test_only";
+process.env.MONGODB_DB_NAME = "wedplan_auth_test_only";
+process.env.BETTER_AUTH_SECRET =
+  "isolated-test-secret-that-is-never-used-outside-tests-123456";
+process.env.GOOGLE_CLIENT_ID = "";
+process.env.GOOGLE_CLIENT_SECRET = "";
+process.env.ADMIN_NAME = "";
+process.env.ADMIN_EMAIL = "";
+process.env.ADMIN_PASSWORD = "";
+
+const portProbe = createServer();
+await new Promise<void>((resolve, reject) => {
+  portProbe.once("error", reject);
+  portProbe.listen(0, "127.0.0.1", resolve);
+});
+const address = portProbe.address();
+if (!address || typeof address === "string") {
+  throw new Error("Unable to reserve a local port for auth tests.");
+}
+const port = address.port;
+await new Promise<void>((resolve, reject) => {
+  portProbe.close((error) => error ? reject(error) : resolve());
+});
+
+const baseURL = `http://127.0.0.1:${port}`;
+process.env.BETTER_AUTH_URL = baseURL;
+
+const [
+  { createAuth },
+  { createApp },
+  { createRequireAuth, requireAdmin },
+  { errorHandler },
+  { initializeAdmin },
+  { isResourceOwner },
+  { envSchema },
+  { oauthRoleFromServerContext, oauthRoleSchema },
+] = await Promise.all([
+  import("../lib/auth.js"),
+  import("../app.js"),
+  import("../middleware/auth.middleware.js"),
+  import("../middleware/error.middleware.js"),
+  import("../services/admin-initializer.js"),
+  import("../utils/resource-ownership.js"),
+  import("../config/env.js"),
+  import("../validators/auth.validator.js"),
+]);
+
+const createMemoryDatabase = () => ({
+  user: [],
+  account: [],
+  session: [],
+  verification: [],
+  jwks: [],
+});
+
+const auth = createAuth({
+  baseURL,
+  database: memoryAdapter(createMemoryDatabase()),
+  secret: process.env.BETTER_AUTH_SECRET,
+});
+const app = createApp(auth);
+const server = app.listen(port, "127.0.0.1");
+await new Promise<void>((resolve, reject) => {
+  server.once("error", reject);
+  server.once("listening", resolve);
+});
+
+const apiURL = `${baseURL}/api/auth`;
+const callAuth = (
+  path: string,
+  options: {
+    body?: Record<string, unknown>;
+    cookie?: string;
+    method?: string;
+  } = {}
+): Promise<Response> =>
+  fetch(`${apiURL}${path}`, {
+    method: options.method ?? (options.body ? "POST" : "GET"),
+    headers: {
+      origin: "http://localhost:3000",
+      ...(options.body ? { "content-type": "application/json" } : {}),
+      ...(options.cookie ? { cookie: options.cookie } : {}),
+    },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+  });
+
+const cookieFrom = (response: Response): string =>
+  response.headers
+    .getSetCookie()
+    .map((cookie) => cookie.split(";")[0])
+    .filter(Boolean)
+    .join("; ");
+
+let vendorId = "";
+let vendorCookie = "";
+let vendorJWT = "";
+let customerId = "";
+let customerCookie = "";
+let customerJWT = "";
+
+after(async () => {
+  await new Promise<void>((resolve, reject) => {
+    (server as Server).close((error) => error ? reject(error) : resolve());
+  });
+});
+
+test("isolated auth instance leaves Google OAuth optional", () => {
+  assert.equal("google" in (auth.options.socialProviders ?? {}), false);
+});
+
+test("Google credentials must be configured as a pair", () => {
+  const requiredEnvironment = {
+    NODE_ENV: "test",
+    CLIENT_URL: "http://localhost:3000",
+    MONGODB_URI: "mongodb://127.0.0.1:27017/wedplan_auth_test_only",
+    MONGODB_DB_NAME: "wedplan_auth_test_only",
+    BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: baseURL,
+  };
+
+  assert.equal(envSchema.safeParse(requiredEnvironment).success, true);
+  assert.equal(
+    envSchema.safeParse({
+      ...requiredEnvironment,
+      GOOGLE_CLIENT_ID: "test-client-id",
+    }).success,
+    false
+  );
+  assert.equal(
+    envSchema.safeParse({
+      ...requiredEnvironment,
+      GOOGLE_CLIENT_ID: "test-client-id",
+      GOOGLE_CLIENT_SECRET: "test-client-secret",
+    }).success,
+    true
+  );
+});
+
+test("OAuth sign-in rejects Admin role requests before starting provider flow", async () => {
+  const response = await callAuth("/sign-in/social", {
+    body: {
+      provider: "google",
+      callbackURL: baseURL,
+      additionalData: { role: "admin" },
+    },
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("registration validates passwords and rejects Admin role selection", async () => {
+  const valid = await callAuth("/sign-up/email", {
+    body: {
+      name: "Vendor Account",
+      email: "vendor-auth-test@example.com",
+      password: "Wedding8Password",
+      role: "vendor",
+    },
+  });
+  assert.equal(valid.status, 200);
+  vendorCookie = cookieFrom(valid);
+  const validData = await valid.json() as {
+    user: { id: string; role: string };
+  };
+  vendorId = validData.user.id;
+  assert.equal(validData.user.role, "vendor");
+
+  const invalidPassword = await callAuth("/sign-up/email", {
+    body: {
+      name: "Invalid Password",
+      email: "invalid-password@example.com",
+      password: "lowercase8",
+    },
+  });
+  assert.equal(invalidPassword.status, 400);
+
+  const adminSignup = await callAuth("/sign-up/email", {
+    body: {
+      name: "Public Admin",
+      email: "public-admin@example.com",
+      password: "Wedding8Password",
+      role: "admin",
+    },
+  });
+  assert.equal(adminSignup.status, 400);
+
+  const invalidEmail = await callAuth("/sign-up/email", {
+    body: {
+      name: "Invalid Email",
+      email: "not-an-email",
+      password: "Wedding8Password",
+    },
+  });
+  assert.equal(invalidEmail.status, 400);
+});
+
+test("email login creates a session and Better Auth issues a verifiable JWT", async () => {
+  const login = await callAuth("/sign-in/email", {
+    body: {
+      email: "vendor-auth-test@example.com",
+      password: "Wedding8Password",
+    },
+  });
+  assert.equal(login.status, 200);
+  vendorCookie = cookieFrom(login);
+
+  const session = await callAuth("/get-session", {
+    cookie: vendorCookie,
+  });
+  assert.equal(session.status, 200);
+  const sessionData = await session.json() as {
+    user: { id: string; role: string };
+  };
+  assert.equal(sessionData.user.id, vendorId);
+  assert.equal(sessionData.user.role, "vendor");
+
+  const tokenResponse = await callAuth("/token", {
+    cookie: vendorCookie,
+  });
+  assert.equal(tokenResponse.status, 200);
+  const tokenData = await tokenResponse.json() as { token: string };
+  vendorJWT = tokenData.token;
+
+  const remoteJwks = createRemoteJWKSet(new URL(`${apiURL}/jwks`));
+  const verified = await jwtVerify(vendorJWT, remoteJwks, {
+    issuer: baseURL,
+    audience: baseURL,
+    algorithms: ["EdDSA"],
+  });
+  assert.equal(verified.payload.sub, vendorId);
+
+  const profile = await fetch(`${baseURL}/api/me`, {
+    headers: { authorization: `Bearer ${vendorJWT}` },
+  });
+  assert.equal(profile.status, 200);
+  const profileData = await profile.json() as {
+    data: { id: string; role: string };
+  };
+  assert.equal(profileData.data.id, vendorId);
+  assert.equal(profileData.data.role, "vendor");
+});
+
+test("JWT middleware rejects missing, malformed, and expired tokens", async () => {
+  const missing = await fetch(`${baseURL}/api/me`);
+  assert.equal(missing.status, 401);
+
+  const invalid = await fetch(`${baseURL}/api/me`, {
+    headers: { authorization: "Bearer not-a-jwt" },
+  });
+  assert.equal(invalid.status, 401);
+
+  const expiredResult = await auth.api.signJWT({
+    body: {
+      payload: {
+        sub: vendorId,
+        exp: Math.floor(Date.now() / 1000) - 30,
+      },
+    },
+  });
+  const expired = await fetch(`${baseURL}/api/me`, {
+    headers: { authorization: `Bearer ${expiredResult.token}` },
+  });
+  assert.equal(expired.status, 401);
+
+  for (const claims of [
+    { iss: "https://wrong-issuer.example" },
+    { aud: "wrong-audience" },
+  ]) {
+    const invalidClaimToken = await auth.api.signJWT({
+      body: {
+        payload: {
+          sub: vendorId,
+          ...claims,
+        },
+      },
+    });
+    const invalidClaim = await fetch(`${baseURL}/api/me`, {
+      headers: { authorization: `Bearer ${invalidClaimToken.token}` },
+    });
+    assert.equal(invalidClaim.status, 401);
+  }
+});
+
+test("authorization uses the database role, not the public role claim", async () => {
+  const signup = await callAuth("/sign-up/email", {
+    body: {
+      name: "Customer Account",
+      email: "customer-auth-test@example.com",
+      password: "Wedding8Password",
+      role: "customer",
+    },
+  });
+  assert.equal(signup.status, 200);
+  customerCookie = cookieFrom(signup);
+  const signupData = await signup.json() as { user: { id: string } };
+  customerId = signupData.user.id;
+
+  const tokenResponse = await callAuth("/token", {
+    cookie: customerCookie,
+  });
+  const tokenData = await tokenResponse.json() as { token: string };
+  customerJWT = tokenData.token;
+
+  const adminRoute = await fetch(`${baseURL}/api/admin/check`, {
+    headers: { authorization: `Bearer ${customerJWT}` },
+  });
+  assert.equal(adminRoute.status, 403);
+
+  const forgedRole = await auth.api.signJWT({
+    body: {
+      payload: {
+        sub: customerId,
+        role: "admin",
+      },
+    },
+  });
+  const forgedRoleResponse = await fetch(`${baseURL}/api/admin/check`, {
+    headers: { authorization: `Bearer ${forgedRole.token}` },
+  });
+  assert.equal(forgedRoleResponse.status, 403);
+});
+
+test("Better Auth profile updates permit profile fields but reject privilege changes", async () => {
+  const update = await callAuth("/update-user", {
+    cookie: vendorCookie,
+    body: {
+      name: "Updated Vendor",
+      image: "https://images.example.com/vendor.png",
+      businessName: "WedPlan Vendor",
+    },
+  });
+  assert.equal(update.status, 200);
+
+  for (const body of [
+    { role: "admin" },
+    { isBlocked: true },
+    { subscriptionPlan: "premium" },
+    { subscriptionExpiresAt: "2030-01-01T00:00:00.000Z" },
+  ]) {
+    const response = await callAuth("/update-user", {
+      cookie: vendorCookie,
+      body,
+    });
+    assert.equal(response.status, 403);
+  }
+
+  for (const body of [{ name: " " }, { unsupportedField: "value" }]) {
+    const response = await callAuth("/update-user", {
+      cookie: vendorCookie,
+      body,
+    });
+    assert.equal(response.status, 400);
+  }
+
+  const profile = await fetch(`${baseURL}/api/me`, {
+    headers: { authorization: `Bearer ${vendorJWT}` },
+  });
+  const profileData = await profile.json() as {
+    data: { name: string; businessName: string | null };
+  };
+  assert.equal(profileData.data.name, "Updated Vendor");
+  assert.equal(profileData.data.businessName, "WedPlan Vendor");
+
+  const customerUpdate = await callAuth("/update-user", {
+    cookie: customerCookie,
+    body: { businessName: "Not a vendor" },
+  });
+  assert.equal(customerUpdate.status, 200);
+});
+
+test("blocked users cannot use protected APIs or create new sessions", async () => {
+  const context = await auth.$context;
+  await context.internalAdapter.updateUser(vendorId, { isBlocked: true });
+
+  try {
+    const protectedResponse = await fetch(`${baseURL}/api/me`, {
+      headers: { authorization: `Bearer ${vendorJWT}` },
+    });
+    assert.equal(protectedResponse.status, 403);
+
+    const blockedLogin = await callAuth("/sign-in/email", {
+      body: {
+        email: "vendor-auth-test@example.com",
+        password: "Wedding8Password",
+      },
+    });
+    assert.equal(blockedLogin.status, 403);
+  } finally {
+    await context.internalAdapter.updateUser(vendorId, { isBlocked: false });
+  }
+});
+
+test("database and JWKS failures reach centralized 500 handling", async () => {
+  const context = await auth.$context;
+  const originalFindUser = context.internalAdapter.findUserById;
+
+  context.internalAdapter.findUserById = async () => {
+    throw new Error("test database outage");
+  };
+
+  try {
+    const databaseFailure = await fetch(`${baseURL}/api/me`, {
+      headers: { authorization: `Bearer ${vendorJWT}` },
+    });
+    assert.equal(databaseFailure.status, 500);
+  } finally {
+    context.internalAdapter.findUserById = originalFindUser;
+  }
+
+  const jwksFailureApp = express();
+  const failResolver: JWTVerifyGetKey = async () => {
+    throw new Error("test JWKS outage");
+  };
+  jwksFailureApp.get(
+    "/protected",
+    createRequireAuth(auth, failResolver),
+    (_req, res) => res.sendStatus(204)
+  );
+  jwksFailureApp.use(errorHandler);
+
+  const failureServer = jwksFailureApp.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve, reject) => {
+    failureServer.once("error", reject);
+    failureServer.once("listening", resolve);
+  });
+  const failureAddress = failureServer.address();
+  assert.ok(failureAddress && typeof failureAddress !== "string");
+
+  try {
+    const jwksFailure = await fetch(
+      `http://127.0.0.1:${failureAddress.port}/protected`,
+      { headers: { authorization: `Bearer ${vendorJWT}` } }
+    );
+    assert.equal(jwksFailure.status, 500);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      failureServer.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
+test("Admin initialization is idempotent and refuses to promote existing users", async () => {
+  const credentials = {
+    name: "Bootstrap Admin",
+    email: "bootstrap-admin@example.com",
+    password: "SecureAdmin8Password",
+  };
+
+  assert.equal(await initializeAdmin(auth, credentials), "created");
+  assert.equal(
+    await initializeAdmin(auth, credentials),
+    "already-initialized"
+  );
+  await assert.rejects(
+    initializeAdmin(auth, {
+      ...credentials,
+      password: "A Different8Password",
+    }),
+    /already belongs to a different account/
+  );
+
+  const context = await auth.$context;
+  const admin = await context.internalAdapter.findUserByEmail(
+    credentials.email,
+    { includeAccounts: true }
+  );
+  assert.equal(
+    admin
+      ? Object.getOwnPropertyDescriptor(admin.user, "role")?.value
+      : undefined,
+    "admin"
+  );
+
+  await context.internalAdapter.createUser(
+    {
+      name: "Existing Customer",
+      email: "existing-customer@example.com",
+      emailVerified: true,
+    },
+    { method: "test" }
+  );
+  await assert.rejects(
+    initializeAdmin(auth, {
+      ...credentials,
+      email: "existing-customer@example.com",
+    }),
+    /already belongs to a different account/
+  );
+
+  const login = await callAuth("/sign-in/email", {
+    body: {
+      email: credentials.email,
+      password: credentials.password,
+    },
+  });
+  assert.equal(login.status, 200);
+  const tokenResponse = await callAuth("/token", {
+    cookie: cookieFrom(login),
+  });
+  const tokenData = await tokenResponse.json() as { token: string };
+  const adminRoute = await fetch(`${baseURL}/api/admin/check`, {
+    headers: { authorization: `Bearer ${tokenData.token}` },
+  });
+  assert.equal(adminRoute.status, 200);
+});
+
+test("resource ownership compares the resource owner with verified identity", () => {
+  assert.equal(isResourceOwner("customer-id", { id: "customer-id" }), true);
+  assert.equal(isResourceOwner("other-id", { id: "customer-id" }), false);
+  assert.equal(isResourceOwner("customer-id", undefined), false);
+});
+
+test("OAuth role selection rejects Admin and accepts only public roles", async () => {
+  assert.equal(oauthRoleSchema.safeParse("customer").success, true);
+  assert.equal(oauthRoleSchema.safeParse("vendor").success, true);
+  assert.equal(oauthRoleSchema.safeParse("admin").success, false);
+  assert.equal(oauthRoleFromServerContext(undefined), "customer");
+  assert.equal(
+    oauthRoleFromServerContext({ wedPlanRole: "vendor", role: "admin" }),
+    "vendor"
+  );
+  assert.equal(
+    oauthRoleFromServerContext({ wedPlanRole: "admin" }),
+    "customer"
+  );
+});
