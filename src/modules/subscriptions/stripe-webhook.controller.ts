@@ -17,6 +17,11 @@ import {
   processSubscriptionRenewal,
 } from "./subscription-renewal.service.js";
 
+import {
+  synchronizeSubscriptionStatus,
+  processRenewalFailure,
+} from "./subscription-status.service.js";
+
 export const handleStripeWebhook: RequestHandler = async (
   req,
   res,
@@ -73,7 +78,6 @@ export const handleStripeWebhook: RequestHandler = async (
     }
 
     switch (event.type) {
-      // Initial Premium payment
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
         const checkout = event.data.object;
@@ -109,7 +113,6 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
-      // Expired Checkout
       case "checkout.session.expired": {
         const result = await processCheckoutFailure(
           event.data.object,
@@ -124,7 +127,6 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
-      // Failed Checkout payment
       case "checkout.session.async_payment_failed": {
         const result = await processCheckoutFailure(
           event.data.object,
@@ -139,7 +141,6 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
-      // Automatic Premium subscription renewal
       case "invoice.paid": {
         const result = await processSubscriptionRenewal(
           event,
@@ -154,22 +155,35 @@ export const handleStripeWebhook: RequestHandler = async (
         return;
       }
 
-      // Remaining subscription lifecycle events
-      case "invoice.payment_failed":
-      case "customer.subscription.updated":
-      case "customer.subscription.deleted": {
-        res.status(503).json({
-          success: false,
-          error: {
-            code: "WEBHOOK_EVENT_NOT_READY",
-            message: "Event processing is not ready.",
-          },
+      case "invoice.payment_failed": {
+        const result = await processRenewalFailure(
+          event,
+          event.data.object
+        );
+
+        res.status(200).json({
+          received: true,
+          data: result,
         });
 
         return;
       }
 
-      // Ignore unrelated Stripe events
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted": {
+        const result = await synchronizeSubscriptionStatus(
+          event,
+          event.data.object.id
+        );
+
+        res.status(200).json({
+          received: true,
+          data: result,
+        });
+
+        return;
+      }
+
       default: {
         res.status(200).json({
           received: true,
