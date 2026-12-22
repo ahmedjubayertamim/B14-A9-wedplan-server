@@ -1,0 +1,48 @@
+{
+  "name": "server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "dist/server.js",
+  "scripts": {
+    "test": "tsx --test src/**/*.test.ts",
+    "dev": "tsx watch src/server.ts",
+    "admin:init": "tsx src/scripts/initialize-admin.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ahmedjubayertamim/B14-A9-wedplan-server.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/ahmedjubayertamim/B14-A9-wedplan-server/issues"
+  },
+  "homepage": "https://github.com/ahmedjubayertamim/B14-A9-wedplan-server#readme",
+  "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.31",
+    "better-auth": "^1.7.31",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "jose": "^6.3.1",
+    "mongodb": "^7.10.1",
+    "mongoose": "^9.13.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

@@ -1,0 +1,64 @@
+﻿import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import { toNodeHandler } from "better-auth/node";
+import { env } from "./config/env.js";
+import { createAuth } from "./lib/auth.js";
+import { errorHandler } from "./middleware/error.middleware.js";
+import {
+  createRequireAuth,
+  requireAdmin,
+} from "./middleware/auth.middleware.js";
+
+export const createApp = (auth: ReturnType<typeof createAuth>) => {
+  const app = express();
+  const requireAuth = createRequireAuth(auth);
+
+  app.use(helmet());
+
+  app.use(
+    cors({
+      origin: env.CLIENT_URL,
+      credentials: true,
+    })
+  );
+
+  // Better Auth routes
+  app.all("/api/auth/{*any}", toNodeHandler(auth));
+
+  // Body parsers
+  app.use(express.json());
+  app.use(express.urlencoded({ extended: true }));
+
+  // Health check
+  app.get("/api/health", (_req, res) => {
+    res.status(200).json({
+      success: true,
+      message: "WedPlan API is running",
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get("/api/me", requireAuth, (req, res) => {
+    res.status(200).json({
+      success: true,
+      data: req.auth,
+    });
+  });
+
+  app.get(
+    "/api/admin/check",
+    requireAuth,
+    requireAdmin,
+    (req, res) => {
+      res.status(200).json({
+        success: true,
+        data: req.auth,
+      });
+    }
+  );
+
+  app.use(errorHandler);
+
+  return app;
+};
