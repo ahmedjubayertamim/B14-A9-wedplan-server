@@ -465,6 +465,248 @@ test("Blocked Vendors cannot receive new booking requests", async () => {
   assert.equal(availableAgain.status, 201);
 });
 
+test("Customer, Vendor, and Admin dashboard statistics are role-scoped and database-backed", async () => {
+  await resetData();
+  const customer = await register("Dashboard Customer", "customer");
+  const otherCustomer = await register("Other Dashboard Customer", "customer");
+  const vendor = await register("Dashboard Vendor", "vendor");
+  const otherVendor = await register("Other Dashboard Vendor", "vendor");
+  const serviceId = await createApprovedService(vendor, "Dashboard Approved");
+  const vendorPendingResponse = await apiRequest("/vendor/services", {
+    token: vendor.token,
+    body: serviceInput("Dashboard Pending"),
+  });
+  assert.equal(vendorPendingResponse.status, 201);
+  const otherVendorService = await apiRequest("/vendor/services", {
+    token: otherVendor.token,
+    body: serviceInput("Other Vendor Pending"),
+  });
+  assert.equal(otherVendorService.status, 201);
+
+  const bookings = await Promise.all([
+    createBooking(customer.token, bookingInput(serviceId, {
+      eventDate: futureDate(1),
+    })),
+    createBooking(customer.token, bookingInput(serviceId, {
+      eventDate: futureDate(2),
+    })),
+    createBooking(customer.token, bookingInput(serviceId, {
+      eventDate: futureDate(3),
+    })),
+    createBooking(customer.token, bookingInput(serviceId, {
+      eventDate: futureDate(4),
+    })),
+  ]);
+  assert.deepEqual(bookings.map((response) => response.status), [201, 201, 201, 201]);
+  const bookingIds = await Promise.all(bookings.map(bookingIdFrom));
+  assert.equal(
+    (await apiRequest(`/vendor/bookings/${bookingIds[1]}/accept`, {
+      token: vendor.token,
+      method: "PATCH",
+    })).status,
+    200
+  );
+  assert.equal(
+    (await apiRequest(`/vendor/bookings/${bookingIds[2]}/reject`, {
+      token: vendor.token,
+      method: "PATCH",
+    })).status,
+    200
+  );
+  assert.equal(
+    (await apiRequest(`/customer/bookings/${bookingIds[3]}/cancel`, {
+      token: customer.token,
+      method: "PATCH",
+    })).status,
+    200
+  );
+  assert.equal(
+    (await createBooking(
+      otherCustomer.token,
+      bookingInput(serviceId, { eventDate: futureDate(5) })
+    )).status,
+    201
+  );
+
+  const authContext = await auth.$context;
+  const futureExpiration = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const pastExpiration = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  await authContext.internalAdapter.updateUser(vendor.id, {
+    subscriptionPlan: "premium",
+    subscriptionExpiresAt: futureExpiration,
+  });
+  await authContext.internalAdapter.updateUser(otherVendor.id, {
+    subscriptionPlan: "premium",
+    subscriptionExpiresAt: pastExpiration,
+  });
+
+  const customerStatsResponse = await apiRequest(
+    "/customer/dashboard/stats",
+    { token: customer.token }
+  );
+  assert.equal(customerStatsResponse.status, 200);
+  const customerStats = await customerStatsResponse.json() as {
+    data: {
+      bookings: {
+        total: number;
+        pending: number;
+        accepted: number;
+        rejected: number;
+        cancelled: number;
+      };
+    };
+  };
+  assert.deepEqual(customerStats.data.bookings, {
+    total: 4,
+    pending: 1,
+    accepted: 1,
+    rejected: 1,
+    cancelled: 1,
+  });
+
+  const isolatedCustomerStats = await apiRequest(
+    "/customer/dashboard/stats",
+    { token: otherCustomer.token }
+  );
+  const isolatedCustomerData = await isolatedCustomerStats.json() as {
+    data: { bookings: { total: number } };
+  };
+  assert.equal(isolatedCustomerData.data.bookings.total, 1);
+  assert.equal(
+    (await apiRequest("/customer/dashboard/stats")).status,
+    401
+  );
+  assert.equal(
+    (await apiRequest("/vendor/dashboard/stats", {
+      token: customer.token,
+    })).status,
+    403
+  );
+
+  const vendorStatsResponse = await apiRequest("/vendor/dashboard/stats", {
+    token: vendor.token,
+  });
+  assert.equal(vendorStatsResponse.status, 200);
+  const vendorStats = await vendorStatsResponse.json() as {
+    data: {
+      services: { total: number; pending: number; approved: number };
+      bookings: { total: number; pending: number; accepted: number; rejected: number; cancelled: number };
+      subscription: { plan: string; premiumActive: boolean };
+    };
+  };
+  assert.deepEqual(vendorStats.data.services, {
+    total: 2,
+    pending: 1,
+    approved: 1,
+    rejected: 0,
+    active: 2,
+    inactive: 0,
+  });
+  assert.deepEqual(vendorStats.data.bookings, {
+    total: 5,
+    pending: 2,
+    accepted: 1,
+    rejected: 1,
+    cancelled: 1,
+  });
+  assert.equal(vendorStats.data.subscription.plan, "premium");
+  assert.equal(vendorStats.data.subscription.premiumActive, true);
+
+  const isolatedVendorStats = await apiRequest("/vendor/dashboard/stats", {
+    token: otherVendor.token,
+  });
+  const isolatedVendorData = await isolatedVendorStats.json() as {
+    data: {
+      services: { total: number; pending: number };
+      bookings: { total: number };
+      subscription: { premiumActive: boolean };
+    };
+  };
+  assert.equal(isolatedVendorData.data.services.total, 1);
+  assert.equal(isolatedVendorData.data.services.pending, 1);
+  assert.equal(isolatedVendorData.data.bookings.total, 0);
+  assert.equal(isolatedVendorData.data.subscription.premiumActive, false);
+  assert.equal(
+    (await apiRequest("/vendor/dashboard/stats")).status,
+    401
+  );
+  assert.equal(
+    (await apiRequest("/admin/dashboard/stats", {
+      token: customer.token,
+    })).status,
+    403
+  );
+
+  await authContext.internalAdapter.updateUser(otherCustomer.id, {
+    isBlocked: true,
+  });
+  try {
+    assert.equal(
+      (await apiRequest("/customer/dashboard/stats", {
+        token: otherCustomer.token,
+      })).status,
+      403
+    );
+    const adminStatsResponse = await apiRequest("/admin/dashboard/stats", {
+      token: adminToken,
+    });
+    assert.equal(adminStatsResponse.status, 200);
+    const adminStats = await adminStatsResponse.json() as {
+      data: {
+        users: {
+          total: number;
+          customers: number;
+          vendors: number;
+          admins: number;
+          blocked: number;
+        };
+        services: { total: number; pending: number; approved: number };
+        transactions?: unknown;
+      };
+    };
+    assert.equal(
+      adminStats.data.users.total,
+      await authContext.internalAdapter.countTotalUsers()
+    );
+    assert.equal(
+      adminStats.data.users.customers,
+      await authContext.internalAdapter.countTotalUsers([
+        { field: "role", operator: "eq", value: "customer" },
+      ])
+    );
+    assert.equal(
+      adminStats.data.users.vendors,
+      await authContext.internalAdapter.countTotalUsers([
+        { field: "role", operator: "eq", value: "vendor" },
+      ])
+    );
+    assert.equal(adminStats.data.users.admins, 1);
+    assert.equal(
+      adminStats.data.users.blocked,
+      await authContext.internalAdapter.countTotalUsers([
+        { field: "isBlocked", operator: "eq", value: true },
+      ])
+    );
+    assert.deepEqual(adminStats.data.services, {
+      total: 3,
+      pending: 2,
+      approved: 1,
+      rejected: 0,
+      active: 3,
+      inactive: 0,
+    });
+    assert.equal("transactions" in adminStats.data, false);
+    assert.equal(
+      (await apiRequest("/admin/dashboard/stats")).status,
+      401
+    );
+  } finally {
+    await authContext.internalAdapter.updateUser(otherCustomer.id, {
+      isBlocked: false,
+    });
+  }
+});
+
 test("Database uniqueness prevents duplicate active bookings, including concurrent requests", async () => {
   await resetData();
   const customer = await register("Duplicate Customer", "customer");

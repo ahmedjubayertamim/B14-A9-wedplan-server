@@ -278,6 +278,47 @@ WedPlan does not create a second user collection. Customer and Vendor identity
 and role values are taken from the live database record, never from request
 fields.
 
+## Dashboard Statistics API
+
+Each endpoint requires a verified Bearer JWT and its corresponding role:
+
+- `GET /api/customer/dashboard/stats` — booking counts for the authenticated
+  Customer by Pending, Accepted, Rejected, and Cancelled status.
+- `GET /api/vendor/dashboard/stats` — the authenticated Vendor's non-deleted
+  service counts by approval status and availability, booking counts by status,
+  and subscription plan/expiration status.
+- `GET /api/admin/dashboard/stats` — global user counts by role and blocked
+  state, plus non-deleted service counts by approval status and availability.
+
+Example Customer response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "bookings": {
+      "total": 4,
+      "pending": 1,
+      "accepted": 1,
+      "rejected": 1,
+      "cancelled": 1
+    }
+  }
+}
+```
+
+Customer and Vendor statistics are scoped only by the verified Better Auth user
+ID; clients cannot request another account's totals. Vendor bookings include
+historical records even when their service has been soft-deleted. Vendor
+service totals exclude soft-deleted services, while `active`/`inactive`
+describe the service availability flag independently of approval status.
+`premiumActive` is true only when the stored plan is Premium and its expiration
+date is in the future.
+
+Admin statistics use Better Auth's existing user store and count only
+non-deleted services. Transaction or revenue statistics are intentionally not
+returned until Stripe and the Transaction model are implemented.
+
 ## Verification commands
 
 ```powershell
@@ -287,7 +328,6 @@ npm test
 ```
 
 Latest backend verification: `npm run typecheck`, `npm run build`, and
-`npm test` passed; the test suite reported 39 passing authentication, service,
-and booking tests, including Admin user management and blocked-Vendor booking
-protection. MongoDB tests use isolated in-memory replica sets; they do not
-verify the production Atlas deployment.
+`npm test` passed; the test suite reported 40 passing authentication, service,
+booking, Admin user-management, and dashboard tests. MongoDB tests use isolated
+in-memory replica sets; they do not verify the production Atlas deployment.
