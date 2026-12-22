@@ -9,6 +9,10 @@ import {
 } from "./subscription.errors.js";
 
 import {
+  ensureNoExistingSubscription,
+} from "./subscription-guard.service.js";
+
+import {
   recoverPendingCheckout,
 } from "./subscription-recovery.service.js";
 
@@ -23,7 +27,7 @@ export const createPremiumCheckoutSession = async (
   const stripe = getStripe();
 
   // Ensure database indexes exist
-  await Transaction.init();
+  await Transaction.createIndexes();
 
   // Recover an existing pending Checkout
   const recovered = await recoverPendingCheckout(
@@ -43,6 +47,9 @@ export const createPremiumCheckoutSession = async (
   if (recovered?.state === "processing") {
     throw new CheckoutAlreadyPendingError();
   }
+
+  // Prevent duplicate Stripe subscriptions
+  await ensureNoExistingSubscription(vendor.id);
 
   // Create a new pending transaction
   const transaction = await Transaction.create({

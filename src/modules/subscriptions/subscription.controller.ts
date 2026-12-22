@@ -12,6 +12,10 @@ import {
   CheckoutAlreadyPendingError,
 } from "./subscription.errors.js";
 
+import {
+  ExistingSubscriptionError,
+} from "./subscription-guard.service.js";
+
 export const createCheckoutSession: RequestHandler = async (
   req,
   res,
@@ -78,6 +82,7 @@ export const createCheckoutSession: RequestHandler = async (
       data: checkout,
     });
   } catch (error) {
+    // Prevent duplicate pending Checkout Sessions
     if (error instanceof CheckoutAlreadyPendingError) {
       res.status(409).json({
         success: false,
@@ -85,6 +90,20 @@ export const createCheckoutSession: RequestHandler = async (
           code: "CHECKOUT_ALREADY_PENDING",
           message:
             "A Premium checkout is already pending.",
+        },
+      });
+
+      return;
+    }
+
+    // Prevent duplicate Stripe subscriptions
+    if (error instanceof ExistingSubscriptionError) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: "EXISTING_STRIPE_SUBSCRIPTION",
+          message:
+            "Please resolve your existing subscription before starting a new Premium subscription.",
         },
       });
 
