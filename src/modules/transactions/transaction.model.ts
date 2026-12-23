@@ -68,6 +68,31 @@ const transactionSchema = new Schema<ITransaction>(
       sparse: true,
     },
 
+    // Track Stripe subscription lifecycle
+    stripeSubscriptionStatus: {
+      type: String,
+      enum: [
+        "incomplete",
+        "incomplete_expired",
+        "trialing",
+        "active",
+        "past_due",
+        "canceled",
+        "unpaid",
+        "paused",
+      ],
+    },
+
+    // Track permanently terminated subscriptions
+    stripeSubscriptionTerminatedAt: {
+      type: Date,
+    },
+
+    // Track the latest processed lifecycle event time
+    stripeLastEventCreatedAt: {
+      type: Date,
+    },
+
     status: {
       type: String,
       enum: TRANSACTION_STATUSES,

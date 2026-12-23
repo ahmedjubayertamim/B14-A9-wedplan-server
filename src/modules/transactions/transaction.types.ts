@@ -28,6 +28,13 @@ export interface ITransaction {
 
   stripeInvoiceId?: string;
 
+  // Stripe subscription lifecycle tracking
+  stripeSubscriptionStatus?: string;
+
+  stripeSubscriptionTerminatedAt?: Date;
+
+  stripeLastEventCreatedAt?: Date;
+
   status: TransactionStatus;
 
   paidAt?: Date;

@@ -238,9 +238,25 @@ export const listFeaturedServices = () =>
     .lean()
     .exec();
 
+const getSafeVendorInfo = async (auth: Auth, vendorId: string) => {
+  const { internalAdapter } = await auth.$context;
+  const user = await internalAdapter.findUserById(vendorId);
+  if (!user) return null;
+  const name = readField(user, "name");
+  const image = readField(user, "image");
+  const businessName = readField(user, "businessName");
+  return {
+    id: vendorId,
+    name: typeof name === "string" ? name : "",
+    image: typeof image === "string" ? image : null,
+    businessName: typeof businessName === "string" ? businessName : null,
+  };
+};
+
 export const getServiceDetails = async (
+  auth: Auth,
   id: string,
-  user: AuthenticatedUser
+  user: AuthenticatedUser | null
 ) => {
   const service = await Service.findOne({ _id: id, deletedAt: null }).exec();
 
@@ -248,15 +264,14 @@ export const getServiceDetails = async (
     throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
   }
 
-  if (
-    (service.status === "Approved" && service.isActive) ||
-    user.role === "admin" ||
-    isResourceOwner(service.vendorId, user)
-  ) {
-    return service;
+  const isPublic = service.status === "Approved" && service.isActive && !service.deletedAt;
+  const canView = isPublic || (user && (user.role === "admin" || isResourceOwner(service.vendorId, user)));
+  if (!canView) {
+    throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
   }
 
-  throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
+  const vendor = await getSafeVendorInfo(auth, service.vendorId);
+  return { ...service.toObject(), vendor };
 };
 
 export const listVendorServices = async (

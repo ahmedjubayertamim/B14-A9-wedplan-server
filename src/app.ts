@@ -1,4 +1,4 @@
-﻿import express from "express";
+import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { toNodeHandler } from "better-auth/node";
@@ -18,6 +18,7 @@ import { createVendorServiceRouter } from "./routes/vendor-service.routes.js";
 import { createCustomerBookingRouter } from "./routes/customer-booking.routes.js";
 import { createVendorBookingRouter } from "./routes/vendor-booking.routes.js";
 import { createAdminUserRouter } from "./routes/admin-user.routes.js";
+import { createAdminTransactionRouter } from "./routes/admin-transaction.routes.js";
 
 import {
   createAdminDashboardRouter,
@@ -95,6 +96,7 @@ export const createApp = (auth: ReturnType<typeof createAuth>) => {
 
   // Admin user management routes
   app.use("/api/admin/users", createAdminUserRouter(auth));
+  app.use("/api/admin/transactions", createAdminTransactionRouter(auth));
 
   // Booking routes
   app.use("/api/customer/bookings", createCustomerBookingRouter(auth));

@@ -95,18 +95,15 @@ export const getFeaturedServices: RequestHandler = async (_req, res) => {
   res.status(200).json({ success: true, data: { services } });
 };
 
-export const getServiceById: RequestHandler = async (req, res) => {
-  const user = getAuthenticatedUser(req, res);
-  if (!user) {
-    return;
-  }
-  const id = parseServiceId(req, res);
-  if (!id) {
-    return;
-  }
-  const service = await getServiceDetails(id, user);
-  res.status(200).json({ success: true, data: service });
-};
+export const getServiceById = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const id = parseServiceId(req, res);
+    if (!id) {
+      return;
+    }
+    const service = await getServiceDetails(auth, id, req.auth ?? null);
+    res.status(200).json({ success: true, data: service });
+  };
 
 export const getVendorServiceList: RequestHandler = async (req, res) => {
   const user = getAuthenticatedUser(req, res);

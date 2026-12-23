@@ -15,7 +15,8 @@ export const createServiceRouter = (auth: Auth): Router => {
 
   router.get("/featured", getFeaturedServices);
   router.get("/", getPublicServices);
-  router.get("/:id", requireAuth, getServiceById);
+  // Public can view approved/active service details; controller enforces visibility.
+  router.get("/:id", getServiceById(auth));
 
   return router;
 };

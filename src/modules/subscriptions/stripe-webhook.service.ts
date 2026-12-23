@@ -66,6 +66,7 @@ export const processCheckoutPayment = async (
     throw new Error("Missing Stripe payment references.");
   }
 
+  // Retrieve the current subscription state.
   const subscription =
     await stripe.subscriptions.retrieve(subscriptionId);
 
@@ -78,14 +79,20 @@ export const processCheckoutPayment = async (
     throw new Error("Subscription metadata mismatch.");
   }
 
+  // Retrieve and verify the initial paid invoice.
   const invoice = await stripe.invoices.retrieve(
     invoiceId
+  );
+
+  const invoiceSubscriptionId = getStripeId(
+    invoice.parent?.subscription_details?.subscription
   );
 
   if (
     invoice.status !== "paid" ||
     invoice.billing_reason !== "subscription_create" ||
     getStripeId(invoice.customer) !== customerId ||
+    invoiceSubscriptionId !== subscriptionId ||
     invoice.amount_paid !== checkout.amount_total ||
     invoice.currency !== checkout.currency
   ) {
@@ -98,8 +105,7 @@ export const processCheckoutPayment = async (
     throw new Error("Invalid invoice payment information.");
   }
 
-  // Use the paid invoice's billing period, not an
-  // arbitrary 30-day expiry or a future unpaid period.
+  // Use the verified paid invoice's billing period.
   const invoiceLine = invoice.lines.data[0];
 
   if (
@@ -112,10 +118,15 @@ export const processCheckoutPayment = async (
 
   const periodEnd = invoiceLine.period.end;
 
-  if (!Number.isFinite(periodEnd) || periodEnd <= paidAt) {
+  if (
+    !Number.isFinite(periodEnd) ||
+    periodEnd <= paidAt
+  ) {
     throw new Error("Invalid subscription expiry.");
   }
 
+  // Pass verified payment and subscription information
+  // to the atomic activation service.
   return activatePremiumPayment({
     eventId: event.id,
     eventType: event.type,
@@ -124,10 +135,17 @@ export const processCheckoutPayment = async (
     vendorId,
 
     stripeSessionId: checkout.id,
+
     stripeSubscriptionId: subscriptionId,
+
     stripeCustomerId: customerId,
 
+    stripeInvoiceId: invoice.id,
+
+    stripeSubscriptionStatus: subscription.status,
+
     amount: invoice.amount_paid,
+
     currency: invoice.currency,
 
     paidAt: new Date(paidAt * 1000),

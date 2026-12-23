@@ -5,6 +5,7 @@ import {
   type JWTVerifyGetKey,
 } from "jose";
 import { JOSEError } from "jose/errors";
+import { fromNodeHeaders } from "better-auth/node";
 import { env } from "../config/env.js";
 import type { createAuth } from "../lib/auth.js";
 import type {
@@ -60,6 +61,41 @@ const invalidTokenCodes = new Set([
   "ERR_JWT_INVALID",
 ]);
 
+const setAuthenticatedUser = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  id: string,
+  liveUser: Record<string, unknown>
+) => {
+  if (readBoolean(readField(liveUser, "isBlocked"))) {
+    forbidden(res, "This account has been blocked.");
+    return;
+  }
+
+  const liveExpiration = readField(liveUser, "subscriptionExpiresAt");
+  const subscriptionExpiresAt =
+    liveExpiration instanceof Date
+      ? liveExpiration
+      : null;
+
+  req.auth = {
+    id,
+    name: readString(readField(liveUser, "name")) ?? "",
+    email: readString(readField(liveUser, "email")) ?? "",
+    image: readString(readField(liveUser, "image")),
+    role: readRole(readField(liveUser, "role")),
+    isBlocked: readBoolean(readField(liveUser, "isBlocked")),
+    businessName: readString(readField(liveUser, "businessName")),
+    subscriptionPlan: readSubscriptionPlan(
+      readField(liveUser, "subscriptionPlan")
+    ),
+    subscriptionExpiresAt,
+  };
+
+  next();
+};
+
 export const createRequireAuth = (
   auth: Auth,
   keyResolver: JWKSResolver = createRemoteJWKSet(
@@ -72,7 +108,40 @@ export const createRequireAuth = (
 ) => {
   const authorization = req.headers.authorization;
 
-  if (!authorization?.startsWith("Bearer ")) {
+  // Browser cookie session fallback (only when no Bearer token is supplied).
+  // Session validity is checked by Better Auth and the live user record is
+  // loaded before any role or blocked-account decision is made.
+  if (!authorization) {
+    try {
+      const session = await auth.api.getSession({
+        headers: fromNodeHeaders(req.headers),
+      });
+      if (!session?.user?.id) {
+        unauthorized(res);
+        return;
+      }
+
+      const { internalAdapter } = await auth.$context;
+      const liveUser = await internalAdapter.findUserById(session.user.id);
+      if (!liveUser) {
+        unauthorized(res, "User account not found.");
+        return;
+      }
+
+      setAuthenticatedUser(
+        req,
+        res,
+        next,
+        session.user.id,
+        liveUser as unknown as Record<string, unknown>
+      );
+    } catch (error) {
+      next(error);
+    }
+    return;
+  }
+
+  if (!authorization.startsWith("Bearer ")) {
     unauthorized(res);
     return;
   }
@@ -116,32 +185,13 @@ export const createRequireAuth = (
     return;
   }
 
-  if (readBoolean(readField(liveUser, "isBlocked"))) {
-    forbidden(res, "This account has been blocked.");
-    return;
-  }
-
-  const liveExpiration = readField(liveUser, "subscriptionExpiresAt");
-  const subscriptionExpiresAt =
-    liveExpiration instanceof Date
-      ? liveExpiration
-      : null;
-
-  req.auth = {
-    id: payload.sub,
-    name: readString(readField(liveUser, "name")) ?? "",
-    email: readString(readField(liveUser, "email")) ?? "",
-    image: readString(readField(liveUser, "image")),
-    role: readRole(readField(liveUser, "role")),
-    isBlocked: readBoolean(readField(liveUser, "isBlocked")),
-    businessName: readString(readField(liveUser, "businessName")),
-    subscriptionPlan: readSubscriptionPlan(
-      readField(liveUser, "subscriptionPlan")
-    ),
-    subscriptionExpiresAt,
-  };
-
-  next();
+  setAuthenticatedUser(
+    req,
+    res,
+    next,
+    payload.sub,
+    liveUser as unknown as Record<string, unknown>
+  );
 };
 
 export const requireRole =

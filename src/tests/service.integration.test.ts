@@ -295,10 +295,9 @@ test("public listing filters approved active services and supports query, sortin
     ["Studio Amber"]
   );
 
-  assert.equal(
-    (await apiRequest(`/services/${first.id}`)).status,
-    401
-  );
+  // Public can view approved/active service details.
+  const publicDetail = await apiRequest(`/services/${first.id}`);
+  assert.equal(publicDetail.status, 200);
   assert.equal(
     (await apiRequest(`/services/not-an-id`, { token: customer.token })).status,
     400

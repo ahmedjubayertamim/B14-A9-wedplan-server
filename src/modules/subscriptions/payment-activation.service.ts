@@ -26,6 +26,8 @@ interface VendorRecord {
   role: string;
   subscriptionPlan: string;
   subscriptionExpiresAt?: Date;
+  stripeSubscriptionId?: string;
+  stripeSubscriptionTransactionId?: string;
   updatedAt: Date;
 }
 
@@ -37,6 +39,8 @@ interface VerifiedPayment {
   stripeSessionId: string;
   stripeSubscriptionId: string;
   stripeCustomerId: string;
+  stripeInvoiceId: string;
+  stripeSubscriptionStatus: string;
   amount: number;
   currency: string;
   paidAt: Date;
@@ -60,14 +64,14 @@ export const activatePremiumPayment = async (
     throw new Error("Invalid subscription billing period.");
   }
 
-  // Ensure database indexes exist before processing.
   await Transaction.createIndexes();
   await StripeEvent.createIndexes();
 
   const database = getAuthDatabase();
   const client = getAuthMongoClient();
 
-  const users = database.collection<VendorRecord>("user");
+  const users =
+    database.collection<VendorRecord>("user");
 
   const transactions =
     database.collection<ITransaction>("transactions");
@@ -79,7 +83,7 @@ export const activatePremiumPayment = async (
 
   try {
     return await session.withTransaction(async () => {
-      // Prevent processing the same Stripe event twice.
+      // Prevent duplicate Stripe event processing.
       const existingEvent = await events.findOne(
         {
           eventId: payment.eventId,
@@ -111,14 +115,19 @@ export const activatePremiumPayment = async (
         transaction.amount !== payment.amount ||
         transaction.currency !== payment.currency
       ) {
-        throw new Error("Payment amount or currency mismatch.");
+        throw new Error(
+          "Payment amount or currency mismatch."
+        );
       }
 
       if (
         transaction.stripeSessionId &&
-        transaction.stripeSessionId !== payment.stripeSessionId
+        transaction.stripeSessionId !==
+          payment.stripeSessionId
       ) {
-        throw new Error("Stripe Checkout Session mismatch.");
+        throw new Error(
+          "Stripe Checkout Session mismatch."
+        );
       }
 
       if (
@@ -138,13 +147,54 @@ export const activatePremiumPayment = async (
       }
 
       if (
+        transaction.stripeInvoiceId &&
+        transaction.stripeInvoiceId !==
+          payment.stripeInvoiceId
+      ) {
+        throw new Error("Stripe invoice mismatch.");
+      }
+
+      if (
         transaction.status !== "Pending" &&
         transaction.status !== "Succeeded"
       ) {
-        throw new Error("Invalid payment transaction status.");
+        throw new Error(
+          "Invalid payment transaction status."
+        );
       }
 
       const now = new Date();
+
+      const recordProcessedEvent = async () => {
+        await events.insertOne(
+          {
+            eventId: payment.eventId,
+            eventType: payment.eventType,
+            processedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          },
+          { session }
+        );
+      };
+
+      // Prevent duplicate invoice transactions.
+      const existingInvoice = await transactions.findOne(
+        {
+          stripeInvoiceId: payment.stripeInvoiceId,
+
+          _id: {
+            $ne: transaction._id,
+          },
+        },
+        { session }
+      );
+
+      if (existingInvoice) {
+        throw new Error(
+          "Stripe invoice is already assigned to another transaction."
+        );
+      }
 
       // Find the existing Better Auth Vendor account.
       const possibleIds: Array<ObjectId | string> = [
@@ -176,87 +226,213 @@ export const activatePremiumPayment = async (
         );
       }
 
-      if (transaction.status === "Pending") {
-        // Activate Premium only for a currently valid period.
-        if (payment.subscriptionExpiresAt > now) {
-          const userUpdate = await users.updateOne(
+      // Permanent termination always takes priority.
+      const isPermanentlyTerminated =
+        Boolean(
+          transaction.stripeSubscriptionTerminatedAt
+        ) ||
+        transaction.stripeSubscriptionStatus ===
+          "canceled" ||
+        transaction.stripeSubscriptionStatus ===
+          "incomplete_expired" ||
+        payment.stripeSubscriptionStatus ===
+          "canceled" ||
+        payment.stripeSubscriptionStatus ===
+          "incomplete_expired";
+
+      const isSubscriptionActive =
+        payment.stripeSubscriptionStatus === "active";
+
+      const hasDifferentSubscription =
+        Boolean(vendor.stripeSubscriptionId) &&
+        vendor.stripeSubscriptionId !==
+          payment.stripeSubscriptionId;
+
+      // A different current subscription may only be
+      // replaced by a newer original Checkout transaction.
+      let canReplaceSubscription =
+        !hasDifferentSubscription;
+
+      if (
+        hasDifferentSubscription &&
+        vendor.stripeSubscriptionTransactionId &&
+        ObjectId.isValid(
+          vendor.stripeSubscriptionTransactionId
+        )
+      ) {
+        const currentTransaction =
+          await transactions.findOne(
             {
-              _id: vendor._id,
-              role: "vendor",
-            },
-            {
-              $set: {
-                subscriptionPlan: "premium",
-                updatedAt: now,
-              },
-              $max: {
-                subscriptionExpiresAt:
-                  payment.subscriptionExpiresAt,
-              },
-            },
-            { session }
-          );
-
-          if (userUpdate.matchedCount !== 1) {
-            throw new Error("Vendor subscription update failed.");
-          }
-        }
-
-        // Mark the verified payment as successful.
-        const transactionUpdate =
-          await transactions.updateOne(
-            {
-              _id: transaction._id,
-              status: "Pending",
-            },
-            {
-              $set: {
-                status: "Succeeded",
-
-                stripeSessionId:
-                  payment.stripeSessionId,
-
-                stripeSubscriptionId:
-                  payment.stripeSubscriptionId,
-
-                stripeCustomerId:
-                  payment.stripeCustomerId,
-
-                paidAt: payment.paidAt,
-
-                subscriptionExpiresAt:
-                  payment.subscriptionExpiresAt,
-
-                updatedAt: now,
-              },
+              _id: new ObjectId(
+                vendor.stripeSubscriptionTransactionId
+              ),
+              vendorId: payment.vendorId,
+              plan: "premium",
+              stripeSubscriptionId:
+                vendor.stripeSubscriptionId!,
             },
             { session }
           );
 
-        if (transactionUpdate.matchedCount !== 1) {
-          throw new Error("Payment transaction update failed.");
+        if (currentTransaction) {
+          const currentTerminated =
+            Boolean(
+              currentTransaction.stripeSubscriptionTerminatedAt
+            ) ||
+            currentTransaction.stripeSubscriptionStatus ===
+              "canceled" ||
+            currentTransaction.stripeSubscriptionStatus ===
+              "incomplete_expired";
+
+          canReplaceSubscription =
+            currentTerminated &&
+            transaction.createdAt.getTime() >
+              currentTransaction.createdAt.getTime();
         }
       }
 
-      // Record the event only after successful processing.
-      await events.insertOne(
-        {
-          eventId: payment.eventId,
-          eventType: payment.eventType,
-          processedAt: now,
-          createdAt: now,
-          updatedAt: now,
-        },
-        { session }
-      );
+      // Legacy Vendors without an explicit subscription ID.
+      if (!vendor.stripeSubscriptionId) {
+        const newerPayment =
+          await transactions.findOne(
+            {
+              vendorId: payment.vendorId,
+              plan: "premium",
+              status: "Succeeded",
+
+              stripeSubscriptionId: {
+                $exists: true,
+                $ne: payment.stripeSubscriptionId,
+              },
+
+              createdAt: {
+                $gt: transaction.createdAt,
+              },
+            },
+            { session }
+          );
+
+        if (newerPayment) {
+          canReplaceSubscription = false;
+        }
+      }
+
+      const canActivatePremium =
+        transaction.status === "Pending" &&
+        !isPermanentlyTerminated &&
+        transaction.stripeSubscriptionStatus !==
+          "unpaid" &&
+        isSubscriptionActive &&
+        canReplaceSubscription &&
+        payment.subscriptionExpiresAt > now;
+
+      let activated = false;
+
+      if (canActivatePremium) {
+        const userUpdate = await users.updateOne(
+          {
+            _id: vendor._id,
+            role: "vendor",
+          },
+          {
+            $set: {
+              subscriptionPlan: "premium",
+
+              stripeSubscriptionId:
+                payment.stripeSubscriptionId,
+
+              stripeSubscriptionTransactionId:
+                payment.transactionId,
+
+              subscriptionExpiresAt:
+                payment.subscriptionExpiresAt,
+
+              updatedAt: now,
+            },
+          },
+          { session }
+        );
+
+        if (userUpdate.matchedCount !== 1) {
+          throw new Error(
+            "Vendor subscription update failed."
+          );
+        }
+
+        activated = true;
+      }
+
+      // Record the verified payment even when the
+      // subscription is no longer eligible for activation.
+      const paymentFields: Partial<ITransaction> = {
+        stripeSessionId:
+          payment.stripeSessionId,
+
+        stripeSubscriptionId:
+          payment.stripeSubscriptionId,
+
+        stripeCustomerId:
+          payment.stripeCustomerId,
+
+        stripeInvoiceId:
+          payment.stripeInvoiceId,
+
+        updatedAt: now,
+      };
+
+      if (transaction.status === "Pending") {
+        paymentFields.status = "Succeeded";
+
+        paymentFields.paidAt = payment.paidAt;
+
+        paymentFields.subscriptionExpiresAt =
+          payment.subscriptionExpiresAt;
+      }
+
+      if (!transaction.stripeSubscriptionStatus) {
+        paymentFields.stripeSubscriptionStatus =
+          payment.stripeSubscriptionStatus;
+      }
+
+      if (
+        isPermanentlyTerminated &&
+        !transaction.stripeSubscriptionTerminatedAt
+      ) {
+        paymentFields.stripeSubscriptionTerminatedAt =
+          now;
+      }
+
+      // Update the same original transaction used by
+      // the subscription lifecycle service.
+      const transactionUpdate =
+        await transactions.updateOne(
+          {
+            _id: transaction._id,
+            status: transaction.status,
+          },
+          {
+            $set: paymentFields,
+          },
+          { session }
+        );
+
+      if (transactionUpdate.matchedCount !== 1) {
+        throw new Error(
+          "Payment transaction update failed."
+        );
+      }
+
+      await recordProcessedEvent();
 
       return {
         processed: true,
         duplicate: false,
+        activated,
+        permanentlyTerminated:
+          isPermanentlyTerminated,
       };
     });
   } catch (error) {
-    // Handle concurrent delivery of an already processed event.
     const existingEvent = await events.findOne({
       eventId: payment.eventId,
     });
