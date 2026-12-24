@@ -3,8 +3,10 @@ import { z } from "zod";
 import type { AuthenticatedUser } from "../types/auth.js";
 import { HttpError } from "../utils/http-error.js";
 import {
+  adminServiceAvailabilitySchema,
   adminServiceQuerySchema,
   adminServiceStatusSchema,
+  createAdminServiceSchema,
   createServiceSchema,
   publicServiceQuerySchema,
   serviceAvailabilitySchema,
@@ -14,6 +16,7 @@ import {
 } from "../validators/service.validator.js";
 import type { createAuth } from "../lib/auth.js";
 import {
+  createAdminService,
   createVendorService,
   getServiceDetails,
   isValidServiceObjectId,
@@ -21,10 +24,12 @@ import {
   listFeaturedServices,
   listPublicServices,
   listVendorServices,
+  setAdminServiceAvailability,
   setAdminServiceStatus,
   setVendorServiceAvailability,
   softDeleteAdminService,
   softDeleteVendorService,
+  updateAdminService,
   updateVendorService,
 } from "../services/service.service.js";
 
@@ -81,19 +86,21 @@ const parseServiceId = (
   return params.id;
 };
 
-export const getPublicServices: RequestHandler = async (req, res) => {
-  const query = parseInput(publicServiceQuerySchema, req.query, res);
-  if (!query) {
-    return;
-  }
-  const result = await listPublicServices(query);
-  res.status(200).json({ success: true, data: result });
-};
+export const getPublicServices = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const query = parseInput(publicServiceQuerySchema, req.query, res);
+    if (!query) {
+      return;
+    }
+    const result = await listPublicServices(auth, query);
+    res.status(200).json({ success: true, data: result });
+  };
 
-export const getFeaturedServices: RequestHandler = async (_req, res) => {
-  const services = await listFeaturedServices();
-  res.status(200).json({ success: true, data: { services } });
-};
+export const getFeaturedServices = (auth: Auth): RequestHandler =>
+  async (_req, res) => {
+    const services = await listFeaturedServices(auth);
+    res.status(200).json({ success: true, data: { services } });
+  };
 
 export const getServiceById = (auth: Auth): RequestHandler =>
   async (req, res) => {
@@ -181,14 +188,60 @@ export const patchVendorServiceAvailability: RequestHandler = async (
   res.status(200).json({ success: true, data: service });
 };
 
-export const getAdminServiceList: RequestHandler = async (req, res) => {
-  const query = parseInput(adminServiceQuerySchema, req.query, res);
-  if (!query) {
+export const getAdminServiceList = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const query = parseInput(adminServiceQuerySchema, req.query, res);
+    if (!query) {
+      return;
+    }
+    const result = await listAdminServices(auth, query);
+    res.status(200).json({ success: true, data: result });
+  };
+
+export const postAdminService = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const admin = getAuthenticatedUser(req, res);
+    if (!admin) {
+      return;
+    }
+    const input = parseInput(createAdminServiceSchema, req.body, res);
+    if (!input) {
+      return;
+    }
+    const service = await createAdminService(auth, admin, input);
+    res.status(201).json({ success: true, data: service });
+  };
+
+export const patchAdminService: RequestHandler = async (req, res) => {
+  const id = parseServiceId(req, res);
+  if (!id) {
     return;
   }
-  const result = await listAdminServices(query);
-  res.status(200).json({ success: true, data: result });
+  const input = parseInput(updateServiceSchema, req.body, res);
+  if (!input) {
+    return;
+  }
+  const service = await updateAdminService(id, input);
+  res.status(200).json({ success: true, data: service });
 };
+
+export const patchAdminServiceAvailability = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const id = parseServiceId(req, res);
+    if (!id) {
+      return;
+    }
+    const input = parseInput(adminServiceAvailabilitySchema, req.body, res);
+    if (!input) {
+      return;
+    }
+    const service = await setAdminServiceAvailability(
+      auth,
+      id,
+      input.isActive
+    );
+    res.status(200).json({ success: true, data: service });
+  };
 
 export const patchAdminServiceStatus = (auth: Auth): RequestHandler =>
   async (req, res) => {

@@ -2,6 +2,7 @@ import type { Request, RequestHandler, Response } from "express";
 import { z } from "zod";
 import type { AuthenticatedUser } from "../types/auth.js";
 import {
+  adminBookingQuerySchema,
   bookingIdParamsSchema,
   bookingListQuerySchema,
   createBookingSchema,
@@ -12,10 +13,12 @@ import {
   cancelCustomerBooking,
   createCustomerBooking,
   getCustomerBooking,
+  listAdminBookings,
   getVendorBooking,
   listCustomerBookings,
   listVendorBookings,
   transitionVendorBooking,
+  transitionAdminBooking,
 } from "../services/booking.service.js";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -179,3 +182,37 @@ export const patchVendorBookingAcceptance =
   transitionVendorBookingHandler("Accepted");
 export const patchVendorBookingRejection =
   transitionVendorBookingHandler("Rejected");
+
+export const getAdminBookingList = (auth: Auth): RequestHandler =>
+  async (req, res) => {
+    const query = parseInput(adminBookingQuerySchema, req.query, res);
+    if (!query) {
+      return;
+    }
+    const bookings = await listAdminBookings(auth, query);
+    res.status(200).json({ success: true, data: bookings });
+  };
+
+const transitionAdminBookingHandler = (
+  status: "Accepted" | "Rejected"
+): RequestHandler => async (req, res) => {
+  const admin = getAuthenticatedUser(req, res);
+  if (!admin) {
+    return;
+  }
+  const id = parseBookingId(req, res);
+  if (!id) {
+    return;
+  }
+  const emptyBody = parseInput(emptyBookingBodySchema, req.body, res);
+  if (!emptyBody) {
+    return;
+  }
+  const booking = await transitionAdminBooking(id, admin, status);
+  res.status(200).json({ success: true, data: booking });
+};
+
+export const patchAdminBookingAcceptance =
+  transitionAdminBookingHandler("Accepted");
+export const patchAdminBookingRejection =
+  transitionAdminBookingHandler("Rejected");

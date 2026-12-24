@@ -15,9 +15,12 @@ export const SERVICE_STATUSES = [
 
 export type ServiceCategory = (typeof SERVICE_CATEGORIES)[number];
 export type ServiceStatus = (typeof SERVICE_STATUSES)[number];
+export type ServiceProviderType = "vendor" | "platform";
 
 export interface ServiceEntity {
   vendorId: string;
+  providerType?: ServiceProviderType;
+  createdBy?: string;
   serviceName: string;
   category: ServiceCategory;
   description: string;

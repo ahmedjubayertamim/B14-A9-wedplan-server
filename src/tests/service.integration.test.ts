@@ -402,6 +402,170 @@ test("Admin service search, status filtering, and deletion are restricted", asyn
   assert.ok(retained?.deletedAt instanceof Date);
 });
 
+test("Admin-created services are approved, visible, and optionally assigned to Vendors", async () => {
+  await resetServices();
+  const vendor = await register("Admin Assigned Vendor", "vendor");
+  const customer = await register("Admin Service Customer", "customer");
+  const adminUser = await (
+    await auth.$context
+  ).internalAdapter.findUserByEmail(adminCredentials.email);
+  assert.ok(adminUser);
+
+  const platformResponse = await apiRequest("/admin/services", {
+    token: adminToken,
+    body: serviceInput("WedPlan Platform Photography"),
+  });
+  assert.equal(platformResponse.status, 201);
+  const platformData = await platformResponse.json() as {
+    data: {
+      _id: string;
+      vendorId: string;
+      createdBy: string;
+      providerType: string;
+      status: string;
+      isActive: boolean;
+    };
+  };
+  assert.equal(platformData.data.vendorId, adminUser.user.id);
+  assert.equal(platformData.data.createdBy, adminUser.user.id);
+  assert.equal(platformData.data.providerType, "platform");
+  assert.equal(platformData.data.status, "Approved");
+  assert.equal(platformData.data.isActive, true);
+
+  const publicResponse = await apiRequest(
+    "/services?search=WedPlan%20Platform%20Photography"
+  );
+  assert.equal(publicResponse.status, 200);
+  const publicData = await publicResponse.json() as {
+    data: {
+      items: Array<{
+        _id: string;
+        providerType: string;
+        vendor: { businessName: string };
+      }>;
+    };
+  };
+  assert.equal(publicData.data.items.length, 1);
+  assert.equal(publicData.data.items[0]?.providerType, "platform");
+  assert.equal(publicData.data.items[0]?.vendor.businessName, "WedPlan");
+  assert.equal(
+    (await apiRequest(`/vendor/services/${platformData.data._id}`, {
+      token: vendor.token,
+      method: "PATCH",
+      body: { serviceName: "Not Owned" },
+    })).status,
+    403
+  );
+
+  assert.equal(
+    (await apiRequest(`/admin/services/${platformData.data._id}`, {
+      token: adminToken,
+      method: "PATCH",
+      body: { serviceName: "Updated WedPlan Platform Photography" },
+    })).status,
+    200
+  );
+  assert.equal(
+    (await apiRequest(`/admin/services/${platformData.data._id}/availability`, {
+      token: adminToken,
+      method: "PATCH",
+      body: { isActive: false },
+    })).status,
+    200
+  );
+  const hiddenPlatform = await apiRequest(
+    "/services?search=Updated%20WedPlan%20Platform%20Photography"
+  );
+  assert.equal(
+    ((await hiddenPlatform.json()) as {
+      data: { pagination: { total: number } };
+    }).data.pagination.total,
+    0
+  );
+  assert.equal(
+    (await apiRequest(`/admin/services/${platformData.data._id}/availability`, {
+      token: adminToken,
+      method: "PATCH",
+      body: { isActive: true },
+    })).status,
+    200
+  );
+  assert.equal(
+    (await apiRequest(`/admin/services/${platformData.data._id}`, {
+      token: adminToken,
+      method: "DELETE",
+    })).status,
+    200
+  );
+  assert.ok(
+    (await Service.findById(platformData.data._id).lean().exec())?.deletedAt
+  );
+
+  const assignedResponse = await apiRequest("/admin/services", {
+    token: adminToken,
+    body: serviceInput("Admin Assigned Venue", {
+      category: "Wedding Venues",
+      vendorId: vendor.id,
+    }),
+  });
+  assert.equal(assignedResponse.status, 201);
+  const assignedData = await assignedResponse.json() as {
+    data: {
+      _id: string;
+      vendorId: string;
+      createdBy: string;
+      providerType: string;
+      status: string;
+    };
+  };
+  assert.equal(assignedData.data.vendorId, vendor.id);
+  assert.equal(assignedData.data.createdBy, adminUser.user.id);
+  assert.equal(assignedData.data.providerType, "vendor");
+  assert.equal(assignedData.data.status, "Approved");
+
+  for (const token of [vendor.token, customer.token]) {
+    assert.equal(
+      (await apiRequest("/admin/services", {
+        token,
+        body: serviceInput("Unauthorized Admin Service"),
+      })).status,
+      403
+    );
+  }
+});
+
+test("Admin service assignment cannot bypass the Free Vendor active-service limit", async () => {
+  await resetServices();
+  const vendor = await register("Admin Assigned Free Vendor", "vendor");
+
+  for (let index = 1; index <= 3; index += 1) {
+    const response = await apiRequest("/admin/services", {
+      token: adminToken,
+      body: serviceInput(`Admin Assigned Free Service ${index}`, {
+        vendorId: vendor.id,
+      }),
+    });
+    assert.equal(response.status, 201);
+  }
+
+  const overLimit = await apiRequest("/admin/services", {
+    token: adminToken,
+    body: serviceInput("Admin Assigned Free Service 4", {
+      vendorId: vendor.id,
+    }),
+  });
+  assert.equal(overLimit.status, 409);
+  assert.equal(
+    await Service.countDocuments({
+      vendorId: vendor.id,
+      status: "Approved",
+      isActive: true,
+      deletedAt: null,
+    }),
+    3
+  );
+});
+
 test("vendor ownership, customer denial, blocked-user rejection, and reapproval are enforced", async () => {
   await resetServices();
   const owner = await register("Owning Vendor", "vendor");

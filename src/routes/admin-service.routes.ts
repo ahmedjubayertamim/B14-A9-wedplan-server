@@ -3,7 +3,10 @@ import type { createAuth } from "../lib/auth.js";
 import {
   deleteAdminService,
   getAdminServiceList,
+  patchAdminService,
+  patchAdminServiceAvailability,
   patchAdminServiceStatus,
+  postAdminService,
 } from "../controllers/service.controller.js";
 import {
   createRequireAuth,
@@ -17,7 +20,10 @@ export const createAdminServiceRouter = (auth: Auth): Router => {
   const requireAuth = createRequireAuth(auth);
 
   router.use(requireAuth, requireAdmin);
-  router.get("/", getAdminServiceList);
+  router.get("/", getAdminServiceList(auth));
+  router.post("/", postAdminService(auth));
+  router.patch("/:id", patchAdminService);
+  router.patch("/:id/availability", patchAdminServiceAvailability(auth));
   router.patch("/:id/status", patchAdminServiceStatus(auth));
   router.delete("/:id", deleteAdminService);
 

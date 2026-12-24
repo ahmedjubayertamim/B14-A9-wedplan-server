@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { ObjectId, type Db } from "mongodb";
 import mongoose from "mongoose";
+
 import {
   closeAuthDatabase,
   connectAuthDatabase,
@@ -9,6 +10,7 @@ import {
 import { env } from "../config/env.js";
 import { createAuth } from "../lib/auth.js";
 import { Booking } from "../models/booking.model.js";
+import { Transaction } from "../modules/transactions/transaction.model.js";
 import { Service } from "../models/service.model.js";
 import { VendorServiceCounter } from "../models/vendor-service-counter.model.js";
 import {
@@ -17,18 +19,20 @@ import {
   DEMO_SERVICES,
   DEMO_USERS,
   DEMO_VENDORS,
+  demoActiveServiceCount,
   demoSeedObjectId,
   type DemoBooking,
+  type DemoPasswordGroup,
   type DemoService,
   type DemoUser,
 } from "./demo-seed-data.js";
 
 const USER_COLLECTION = "user";
 const ACCOUNT_COLLECTION = "account";
-const TRANSACTION_COLLECTION = "transactions";
 const SERVICE_COLLECTION = Service.collection.name;
 const BOOKING_COLLECTION = Booking.collection.name;
 const COUNTER_COLLECTION = VendorServiceCounter.collection.name;
+const TRANSACTION_COLLECTION = Transaction.collection.name;
 
 type UserDocument = {
   _id: ObjectId;
@@ -36,8 +40,10 @@ type UserDocument = {
   name: string;
   role: string;
   businessName?: string;
+  image?: string | null;
   isBlocked?: boolean;
   subscriptionPlan?: string;
+  subscriptionExpiresAt?: Date | null;
 };
 
 type ServiceDocument = {
@@ -76,11 +82,20 @@ type SeedPlan = {
   missingServices: DemoService[];
   missingBookings: DemoBooking[];
   missingCounters: DemoUser[];
+  adminAccountsFound: number;
   conflicts: string[];
   snapshot: Record<string, number>;
-  adminAccountsFound: number;
+  existingSeedRecords: {
+    vendors: number;
+    customers: number;
+    services: number;
+    bookings: number;
+    vendorServiceCounters: number;
+  };
   indexesReady: boolean;
 };
+
+type DemoPasswords = Record<DemoPasswordGroup, string>;
 
 const serviceObjectId = (service: DemoService): ObjectId =>
   new ObjectId(demoSeedObjectId("service", service.key));
@@ -103,19 +118,39 @@ const dateAtUtcOffset = (daysFromNow: number): Date => {
   return date;
 };
 
-const sameImages = (left: string[], right: string[]): boolean =>
+const daysAgoDate = (daysAgo: number): Date =>
+  new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
+
+const sameStrings = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length &&
-  left.every((image, index) => image === right[index]);
+  left.every((value, index) => value === right[index]);
+
+const readField = (record: object, field: string): unknown =>
+  Object.getOwnPropertyDescriptor(record, field)?.value;
 
 const hasExpectedUserProfile = (
   document: UserDocument,
   expected: DemoUser
-): boolean =>
-  document.name === expected.name &&
-  document.role === expected.role &&
-  (document.businessName ?? "") === (expected.businessName ?? "") &&
-  document.isBlocked === false &&
-  document.subscriptionPlan === "free";
+): boolean => {
+  const imageMatches = (document.image ?? "") === expected.image;
+  const subscriptionMatches =
+    (document.subscriptionPlan ?? "free") ===
+    (expected.subscriptionPlan ?? "free");
+  const premiumActive =
+    expected.subscriptionPlan !== "premium" ||
+    (document.subscriptionExpiresAt instanceof Date &&
+      document.subscriptionExpiresAt.getTime() > Date.now());
+
+  return (
+    document.name === expected.name &&
+    document.role === expected.role &&
+    (document.businessName ?? "") === (expected.businessName ?? "") &&
+    imageMatches &&
+    document.isBlocked === false &&
+    subscriptionMatches &&
+    premiumActive
+  );
+};
 
 const readIndexes = async (
   db: Db,
@@ -128,7 +163,7 @@ const readIndexes = async (
   return db.collection(collectionName).listIndexes().toArray();
 };
 
-const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
+export const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
   const names = new Set(
     (await db.listCollections({}, { nameOnly: true }).toArray()).map(
       ({ name }) => name
@@ -204,10 +239,7 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
         .toArray()
     : [];
   const servicesById = new Map(
-    existingServices.map((service) => [
-      service._id.toHexString(),
-      service,
-    ])
+    existingServices.map((service) => [service._id.toHexString(), service])
   );
   const missingServices: DemoService[] = [];
 
@@ -229,9 +261,9 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
       existing.description !== expected.description ||
       existing.price !== expected.price ||
       existing.location !== expected.location ||
-      !sameImages(existing.images, [expected.image]) ||
+      !sameStrings(existing.images, expected.images) ||
       existing.status !== expected.status ||
-      existing.isActive !== true ||
+      existing.isActive !== expected.isActive ||
       existing.deletedAt != null
     ) {
       conflicts.push("A deterministic demo service ID has different data.");
@@ -242,9 +274,7 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
     userIds.get(vendor.key)
   ).filter((id): id is string => Boolean(id));
   const expectedServiceIds = new Set(
-    DEMO_SERVICES.map((service) =>
-      demoSeedObjectId("service", service.key)
-    )
+    DEMO_SERVICES.map((service) => demoSeedObjectId("service", service.key))
   );
 
   if (demoVendorIds.length > 0 && names.has(SERVICE_COLLECTION)) {
@@ -271,7 +301,12 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
       : [];
   if (
     existingCounters.some(
-      (counter) => counter.activeServiceCount !== 1
+      (counter) =>
+        counter.activeServiceCount !==
+        demoActiveServiceCount(
+          DEMO_VENDORS.find((v) => userIds.get(v.key) === counter.vendorId)
+            ?.key ?? ""
+        )
     )
   ) {
     conflicts.push("A demo vendor service counter is inconsistent.");
@@ -288,10 +323,7 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
         .toArray()
     : [];
   const bookingsById = new Map(
-    existingBookings.map((booking) => [
-      booking._id.toHexString(),
-      booking,
-    ])
+    existingBookings.map((booking) => [booking._id.toHexString(), booking])
   );
   const missingBookings: DemoBooking[] = [];
 
@@ -335,9 +367,7 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
     userIds.get(customer.key)
   ).filter((id): id is string => Boolean(id));
   const expectedBookingIds = new Set(
-    DEMO_BOOKINGS.map((booking) =>
-      demoSeedObjectId("booking", booking.key)
-    )
+    DEMO_BOOKINGS.map((booking) => demoSeedObjectId("booking", booking.key))
   );
   const ownerIds = [...demoVendorIds, ...demoCustomerIds];
 
@@ -361,14 +391,13 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
     }
   }
 
-  const [bookingIndexes, counterIndexes, adminAccountsFound] =
-    await Promise.all([
-      readIndexes(db, names, BOOKING_COLLECTION),
-      readIndexes(db, names, COUNTER_COLLECTION),
-      names.has(USER_COLLECTION)
-        ? db.collection(USER_COLLECTION).countDocuments({ role: "admin" })
-        : 0,
-    ]);
+  const [bookingIndexes, counterIndexes, adminAccountsFound] = await Promise.all([
+    readIndexes(db, names, BOOKING_COLLECTION),
+    readIndexes(db, names, COUNTER_COLLECTION),
+    names.has(USER_COLLECTION)
+      ? db.collection(USER_COLLECTION).countDocuments({ role: "admin" })
+      : 0,
+  ]);
   const indexesReady =
     bookingIndexes.some(
       (index) =>
@@ -379,22 +408,22 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
       (index) => index.name === "vendorId_1" && index.unique === true
     );
 
+  const missingCounters = DEMO_VENDORS.filter((vendor) => {
+    const vendorId = userIds.get(vendor.key);
+    return (
+      !vendorId ||
+      !existingCounters.some(
+        (counter) => counter.vendorId === vendorId
+      )
+    );
+  });
+
   return {
     userIds,
     missingUsers,
     missingServices,
     missingBookings,
-    missingCounters: DEMO_VENDORS.filter(
-      (vendor) => {
-        const vendorId = userIds.get(vendor.key);
-        return (
-          !vendorId ||
-          !existingCounters.some(
-            (counter) => counter.vendorId === vendorId
-          )
-        );
-      }
-    ),
+    missingCounters,
     conflicts,
     snapshot: {
       users,
@@ -404,47 +433,59 @@ const inspectSeedPlan = async (db: Db): Promise<SeedPlan> => {
       vendorServiceCounters: counters,
       transactions,
     },
+    existingSeedRecords: {
+      vendors: DEMO_VENDORS.filter((user) => userIds.has(user.key)).length,
+      customers: DEMO_CUSTOMERS.filter((user) => userIds.has(user.key)).length,
+      services: DEMO_SERVICES.length - missingServices.length,
+      bookings: DEMO_BOOKINGS.length - missingBookings.length,
+      vendorServiceCounters: DEMO_VENDORS.length - missingCounters.length,
+    },
     adminAccountsFound,
     indexesReady,
   };
 };
 
-const summarize = (plan: SeedPlan, mode: "dry-run" | "apply") => ({
+export const summarize = (plan: SeedPlan, mode: "dry-run" | "apply") => ({
   mode,
   target: {
     runtimeEnvironment: env.NODE_ENV,
     databaseName: env.MONGODB_DB_NAME,
   },
   currentCollectionCounts: plan.snapshot,
-  existingSeedRecords: {
-    vendors: DEMO_VENDORS.filter((user) =>
-      plan.userIds.has(user.key)
-    ).length,
-    customers: DEMO_CUSTOMERS.filter((user) =>
-      plan.userIds.has(user.key)
-    ).length,
-    services: DEMO_SERVICES.length - plan.missingServices.length,
-    bookings: DEMO_BOOKINGS.length - plan.missingBookings.length,
-    vendorServiceCounters:
-      DEMO_VENDORS.length - plan.missingCounters.length,
-  },
+  existingSeedRecords: plan.existingSeedRecords,
   proposedInserts: {
+    admins: 0,
     vendors: plan.missingUsers.filter((user) => user.role === "vendor").length,
-    customers: plan.missingUsers.filter((user) => user.role === "customer").length,
+    customers: plan.missingUsers.filter((user) => user.role === "customer")
+      .length,
     services: plan.missingServices.length,
     bookings: plan.missingBookings.length,
     vendorServiceCounters: plan.missingCounters.length,
-    adminAccounts: 0,
-    stripeTransactions: 0,
+    stripePayments: 0,
+  },
+  proposedServiceMix: {
+    approvedActive: plan.missingServices.filter(
+      (service) => service.status === "Approved" && service.isActive
+    ).length,
+    approvedInactive: plan.missingServices.filter(
+      (service) => service.status === "Approved" && !service.isActive
+    ).length,
+    pending: plan.missingServices.filter(
+      (service) => service.status === "Pending"
+    ).length,
+    rejected: plan.missingServices.filter(
+      (service) => service.status === "Rejected"
+    ).length,
   },
   adminAccountsFound: plan.adminAccountsFound,
-  stripeTransactions: {
+  transactions: {
     existing: plan.snapshot.transactions,
+    succeededStripePaymentsCreated: 0,
     modified: false,
   },
   applyPreflight: {
     conflicts: plan.conflicts.length,
-    bookingAndCounterUniqueIndexesReady: plan.indexesReady,
+    bookingAndCounterIndexesReady: plan.indexesReady,
   },
 });
 
@@ -469,19 +510,41 @@ const ensureWriteApproval = (): void => {
       "Production apply also requires DEMO_SEED_ALLOW_PRODUCTION_WRITES=YES."
     );
   }
-}
+};
 
-const readField = (record: object, field: string): unknown =>
-  Object.getOwnPropertyDescriptor(record, field)?.value;
+const resolveDemoPasswords = (): DemoPasswords => {
+  const groups: DemoPasswordGroup[] = ["vendor", "customer"];
+  const envNames: Record<DemoPasswordGroup, string> = {
+    vendor: "DEMO_VENDOR_PASSWORD",
+    customer: "DEMO_CUSTOMER_PASSWORD",
+  };
+  const passwords = {} as DemoPasswords;
+
+  for (const group of groups) {
+    const value = process.env[envNames[group]];
+    if (
+      !value ||
+      value.length < 8 ||
+      value.length > 128 ||
+      !/[a-z]/.test(value) ||
+      !/[A-Z]/.test(value)
+    ) {
+      throw new Error(
+        `Set ${envNames[group]} to a password meeting the existing Better Auth rules.`
+      );
+    }
+    passwords[group] = value;
+  }
+
+  return passwords;
+};
 
 const assertAuthUserMatches = (
   userRecord: { user: object; accounts: Array<{ providerId: string }> },
   expected: DemoUser
 ): string => {
   const user = userRecord.user;
-  const name = readField(user, "name");
   const role = readField(user, "role");
-  const businessName = readField(user, "businessName");
   const isBlocked = readField(user, "isBlocked");
   const subscriptionPlan = readField(user, "subscriptionPlan");
   const id = readField(user, "id");
@@ -490,69 +553,39 @@ const assertAuthUserMatches = (
   );
 
   if (
-    name !== expected.name ||
     role !== expected.role ||
-    (businessName ?? "") !== (expected.businessName ?? "") ||
     isBlocked !== false ||
-    subscriptionPlan !== "free" ||
+    subscriptionPlan !== (expected.subscriptionPlan ?? "free") ||
     !hasCredential ||
     typeof id !== "string"
   ) {
     throw new Error(
-      "A reserved demo account does not match the expected profile and credential state."
+      "A reserved demo account does not match the expected role and credential state."
     );
   }
   return id;
 };
 
-const applySeed = async (
-  db: Db,
-  initialPlan: SeedPlan
-): Promise<void> => {
-  ensureWriteApproval();
-  if (initialPlan.conflicts.length > 0) {
-    throw new Error("Preflight found conflicting demo records; no writes were started.");
-  }
-  if (!initialPlan.indexesReady) {
-    throw new Error(
-      "Required booking and vendor-counter unique indexes are missing; no writes were started."
-    );
-  }
-
-  const password = process.env.DEMO_SEED_PASSWORD;
-  if (
-    initialPlan.missingUsers.length > 0 &&
-    (!password ||
-      password.length < 8 ||
-      !/[a-z]/.test(password) ||
-      !/[A-Z]/.test(password))
-  ) {
-    throw new Error(
-      "Set DEMO_SEED_PASSWORD to a password meeting the existing Better Auth password rules."
-    );
-  }
-
-  await mongoose.connect(env.MONGODB_URI, {
-    dbName: env.MONGODB_DB_NAME,
-    autoIndex: false,
-  });
-
+const ensureDemoAccounts = async (passwords: DemoPasswords): Promise<{
+  userIds: Map<string, string>;
+}> => {
   const auth = createAuth();
   const { internalAdapter } = await auth.$context;
   const userIds = new Map<string, string>();
 
   for (const expected of DEMO_USERS) {
-    let existing = await internalAdapter.findUserByEmail(
-      expected.email,
-      { includeAccounts: true }
-    );
+    const demoPassword = passwords[expected.passwordGroup];
+    const existing = await internalAdapter.findUserByEmail(expected.email, {
+      includeAccounts: true,
+    });
+    const createdBySeed = !existing;
 
     if (!existing) {
       const signup = await auth.api.signUpEmail({
         body: {
           name: expected.name,
           email: expected.email,
-          password: password!,
+          password: demoPassword,
           role: expected.role,
           ...(expected.businessName
             ? { businessName: expected.businessName }
@@ -563,29 +596,81 @@ const applySeed = async (
       if (!signup.user.id) {
         throw new Error("Better Auth did not return an ID for a demo account.");
       }
-      existing = await internalAdapter.findUserByEmail(
-        expected.email,
-        { includeAccounts: true }
-      );
     }
 
-    if (!existing) {
+    const current = await internalAdapter.findUserByEmail(expected.email, {
+      includeAccounts: true,
+    });
+    if (!current) {
       throw new Error("A demo account could not be read after registration.");
     }
-    userIds.set(
-      expected.key,
-      assertAuthUserMatches(existing, expected)
+
+    if (createdBySeed) {
+      const updates: Record<string, unknown> = { image: expected.image };
+      if (expected.subscriptionPlan === "premium") {
+        // Demo subscription state for dashboard testing only. This is NOT
+        // activated through a transaction or a fabricated Stripe webhook.
+        updates.subscriptionPlan = "premium";
+        updates.subscriptionExpiresAt = dateAtUtcOffset(
+          expected.subscriptionExpiresInDays ?? 90
+        );
+      }
+      if (Object.keys(updates).length > 0) {
+        await internalAdapter.updateUser(current.user.id, updates);
+      }
+    }
+
+    const updated = await internalAdapter.findUserByEmail(expected.email, {
+      includeAccounts: true,
+    });
+    if (!updated) {
+      throw new Error("A demo account could not be read after profile setup.");
+    }
+    userIds.set(expected.key, assertAuthUserMatches(updated, expected));
+  }
+
+  return { userIds };
+};
+
+export const applySeed = async (
+  db: Db,
+  initialPlan: SeedPlan
+): Promise<void> => {
+  ensureWriteApproval();
+  const passwords = resolveDemoPasswords();
+
+  if (initialPlan.conflicts.length > 0) {
+    throw new Error(
+      "Preflight found conflicting demo records; no writes were started."
     );
   }
+  if (!initialPlan.indexesReady) {
+    throw new Error(
+      "Required booking, counter, and transaction unique indexes are missing; no writes were started."
+    );
+  }
+
+  await mongoose.connect(env.MONGODB_URI, {
+    dbName: env.MONGODB_DB_NAME,
+    serverSelectionTimeoutMS: 10000,
+  });
+
+  await Promise.all([
+    Service.init(),
+    Booking.init(),
+    VendorServiceCounter.init(),
+  ]);
+
+  const { userIds } = await ensureDemoAccounts(passwords);
 
   const plan = await inspectSeedPlan(db);
   if (plan.conflicts.length > 0) {
     throw new Error(
-      "Post-registration preflight found conflicting records; service, counter, and booking writes were not started."
+      "Post-registration preflight found conflicting records; catalog writes were not started."
     );
   }
 
-  const serviceDocuments = plan.missingServices.map((service) => {
+  const serviceDocuments = plan.missingServices.map((service, index) => {
     const vendorId = userIds.get(service.vendorKey);
     if (!vendorId) {
       throw new Error("A demo service has no corresponding vendor account.");
@@ -593,15 +678,19 @@ const applySeed = async (
     return {
       _id: demoSeedObjectId("service", service.key),
       vendorId,
+      providerType: "vendor",
+      createdBy: vendorId,
       serviceName: service.serviceName,
       category: service.category,
       description: service.description,
       price: service.price,
       location: service.location,
-      images: [service.image],
+      images: [...service.images],
       status: service.status,
-      isActive: true,
+      isActive: service.isActive,
       deletedAt: null,
+      createdAt: daysAgoDate(120 - index * 3),
+      updatedAt: daysAgoDate(120 - index * 3),
     };
   });
 
@@ -610,17 +699,22 @@ const applySeed = async (
     if (!vendorId) {
       throw new Error("A demo vendor has no corresponding account.");
     }
-    return { vendorId, activeServiceCount: 1 };
+    return {
+      vendorId,
+      activeServiceCount: demoActiveServiceCount(vendor.key),
+    };
   });
 
-  const bookingDocuments = plan.missingBookings.map((booking) => {
+  const bookingDocuments = plan.missingBookings.map((booking, index) => {
     const customerId = userIds.get(booking.customerKey);
     const service = DEMO_SERVICES.find(
       (candidate) => candidate.key === booking.serviceKey
     );
     const vendorId = service ? userIds.get(service.vendorKey) : undefined;
     if (!customerId || !service || !vendorId) {
-      throw new Error("A demo booking has an incomplete account or service reference.");
+      throw new Error(
+        "A demo booking has an incomplete account or service reference."
+      );
     }
     return {
       _id: demoSeedObjectId("booking", booking.key),
@@ -631,6 +725,8 @@ const applySeed = async (
       eventLocation: booking.eventLocation,
       message: booking.message,
       status: booking.status,
+      createdAt: daysAgoDate(30 - index),
+      updatedAt: daysAgoDate(30 - index),
     };
   });
 
@@ -641,6 +737,7 @@ const applySeed = async (
         await Service.insertMany(serviceDocuments, {
           ordered: true,
           session,
+          timestamps: false,
         });
       }
       if (counterDocuments.length > 0) {
@@ -653,6 +750,7 @@ const applySeed = async (
         await Booking.insertMany(bookingDocuments, {
           ordered: true,
           session,
+          timestamps: false,
         });
       }
     });
@@ -666,25 +764,24 @@ const applySeed = async (
 
 const printUsage = (): void => {
   console.log(
-    "Usage: npm run seed:demo -- [--dry-run | --apply]\n" +
-      "Dry-run is the default and performs read-only inspection. Apply requires explicit database and write-approval environment variables."
+    "Usage: npm run seed -- [--dry-run | --apply]\n" +
+      "Dry-run is the default and performs read-only inspection. Apply requires explicit database and write-approval environment variables as well as demo password variables."
   );
 };
 
-const run = async (): Promise<void> => {
-  const args = process.argv.slice(2);
-  if (args.includes("--help")) {
+export const run = async (argv: string[] = process.argv.slice(2)): Promise<void> => {
+  if (argv.includes("--help")) {
     printUsage();
     return;
   }
-  if (args.some((arg) => arg !== "--dry-run" && arg !== "--apply")) {
+  if (argv.some((arg) => arg !== "--dry-run" && arg !== "--apply")) {
     throw new Error("Unsupported option. Use --dry-run, --apply, or --help.");
   }
-  if (args.includes("--dry-run") && args.includes("--apply")) {
+  if (argv.includes("--dry-run") && argv.includes("--apply")) {
     throw new Error("Choose either --dry-run or --apply, not both.");
   }
 
-  const mode = args.includes("--apply") ? "apply" : "dry-run";
+  const mode = argv.includes("--apply") ? "apply" : "dry-run";
   await connectAuthDatabase();
 
   try {
@@ -704,15 +801,21 @@ const run = async (): Promise<void> => {
   }
 };
 
-void run().catch((error: unknown) => {
-  const name = error instanceof Error ? error.name : "UnknownError";
-  const message =
-    error instanceof Error
-      ? error.message.replace(
-          /mongodb(?:\+srv)?:\/\/[^\s]+/gi,
-          "[redacted connection string]"
-        )
-      : "Unexpected seeding error.";
-  console.error(`Demo seed failed (${name}): ${message}`);
-  process.exitCode = 1;
-});
+const isDirectExecution = (): boolean =>
+  typeof process.argv[1] === "string" &&
+  /seed-demo-data\.(ts|js)$/.test(process.argv[1]);
+
+if (isDirectExecution()) {
+  void run().catch((error: unknown) => {
+    const name = error instanceof Error ? error.name : "UnknownError";
+    const message =
+      error instanceof Error
+        ? error.message.replace(
+            /mongodb(?:\+srv)?:\/\/[^\s]+/gi,
+            "[redacted connection string]"
+          )
+        : "Unexpected seeding error.";
+    console.error(`Demo seed failed (${name}): ${message}`);
+    process.exitCode = 1;
+  });
+}

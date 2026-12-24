@@ -36,6 +36,15 @@ export const bookingListQuerySchema = z
   })
   .strict();
 
+export const adminBookingQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(12),
+    status: z.enum(BOOKING_STATUSES).optional(),
+    search: z.string().trim().min(1).max(100).optional(),
+  })
+  .strict();
+
 export const emptyBookingBodySchema = z.preprocess(
   (value) => value === undefined ? {} : value,
   z.object({}).strict()
@@ -43,3 +52,4 @@ export const emptyBookingBodySchema = z.preprocess(
 
 export type CreateBookingInput = z.infer<typeof createBookingSchema>;
 export type BookingListQuery = z.infer<typeof bookingListQuerySchema>;
+export type AdminBookingQuery = z.infer<typeof adminBookingQuerySchema>;

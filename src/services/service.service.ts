@@ -15,6 +15,7 @@ import { isResourceOwner } from "../utils/resource-ownership.js";
 import { HttpError } from "../utils/http-error.js";
 import type {
   AdminServiceQuery,
+  CreateAdminServiceInput,
   CreateServiceInput,
   PublicServiceQuery,
   UpdateServiceInput,
@@ -56,10 +57,19 @@ const isValidPremium = (
   expiresAt.getTime() > Date.now();
 
 const ensureCounterExists = async (vendorId: string): Promise<void> => {
+  if (await VendorServiceCounter.exists({ vendorId })) {
+    return;
+  }
+  const activeServiceCount = await Service.countDocuments({
+    vendorId,
+    status: "Approved",
+    isActive: true,
+    deletedAt: null,
+  }).exec();
   try {
     await VendorServiceCounter.updateOne(
       { vendorId },
-      { $setOnInsert: { activeServiceCount: 0 } },
+      { $setOnInsert: { activeServiceCount } },
       { upsert: true }
     );
   } catch (error) {
@@ -203,7 +213,10 @@ const paginatedResult = <T>(
   },
 });
 
-export const listPublicServices = async (query: PublicServiceQuery) => {
+export const listPublicServices = async (
+  auth: Auth,
+  query: PublicServiceQuery
+) => {
   const filter: ServiceQueryFilter = {
     status: "Approved",
     isActive: true,
@@ -224,11 +237,16 @@ export const listPublicServices = async (query: PublicServiceQuery) => {
     Service.countDocuments(filter).exec(),
   ]);
 
-  return paginatedResult(services, total, query.page, query.limit);
+  return paginatedResult(
+    await attachProviderInfo(auth, services),
+    total,
+    query.page,
+    query.limit
+  );
 };
 
-export const listFeaturedServices = () =>
-  Service.find({
+export const listFeaturedServices = async (auth: Auth) => {
+  const services = await Service.find({
     status: "Approved",
     isActive: true,
     deletedAt: null,
@@ -237,11 +255,34 @@ export const listFeaturedServices = () =>
     .limit(6)
     .lean()
     .exec();
+  return attachProviderInfo(auth, services);
+};
 
-const getSafeVendorInfo = async (auth: Auth, vendorId: string) => {
+const getSafeVendorInfo = async (
+  auth: Auth,
+  vendorId: string,
+  providerType: "vendor" | "platform" = "vendor"
+) => {
+  if (providerType === "platform") {
+    return {
+      id: vendorId,
+      name: "WedPlan",
+      image: null,
+      businessName: "WedPlan",
+      role: "admin" as const,
+      providerType,
+    };
+  }
+
   const { internalAdapter } = await auth.$context;
   const user = await internalAdapter.findUserById(vendorId);
-  if (!user) return null;
+  if (
+    !user ||
+    readField(user, "role") !== "vendor" ||
+    readField(user, "isBlocked") === true
+  ) {
+    return null;
+  }
   const name = readField(user, "name");
   const image = readField(user, "image");
   const businessName = readField(user, "businessName");
@@ -250,7 +291,34 @@ const getSafeVendorInfo = async (auth: Auth, vendorId: string) => {
     name: typeof name === "string" ? name : "",
     image: typeof image === "string" ? image : null,
     businessName: typeof businessName === "string" ? businessName : null,
+    role: "vendor" as const,
+    providerType,
   };
+};
+
+const attachProviderInfo = async <T extends ServiceEntity>(
+  auth: Auth,
+  services: T[]
+) => {
+  const ownerIds = [...new Set(services.map((service) => service.vendorId))];
+  const providers = await Promise.all(
+    ownerIds.map(async (ownerId) => {
+      const service = services.find((candidate) => candidate.vendorId === ownerId);
+      return [
+        ownerId,
+        await getSafeVendorInfo(
+          auth,
+          ownerId,
+          service?.providerType === "platform" ? "platform" : "vendor"
+        ),
+      ] as const;
+    })
+  );
+  const providerByOwnerId = new Map(providers);
+  return services.map((service) => ({
+    ...service,
+    vendor: providerByOwnerId.get(service.vendorId) ?? null,
+  }));
 };
 
 export const getServiceDetails = async (
@@ -270,7 +338,11 @@ export const getServiceDetails = async (
     throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
   }
 
-  const vendor = await getSafeVendorInfo(auth, service.vendorId);
+  const vendor = await getSafeVendorInfo(
+    auth,
+    service.vendorId,
+    service.providerType === "platform" ? "platform" : "vendor"
+  );
   return { ...service.toObject(), vendor };
 };
 
@@ -299,10 +371,72 @@ export const createVendorService = (
   Service.create({
     ...input,
     vendorId,
+    providerType: "vendor",
+    createdBy: vendorId,
     status: "Pending",
     isActive: true,
     deletedAt: null,
   });
+
+export const createAdminService = async (
+  auth: Auth,
+  admin: AuthenticatedUser,
+  input: CreateAdminServiceInput
+) => {
+  const { vendorId: assignedVendorId, ...fields } = input;
+
+  if (!assignedVendorId) {
+    return Service.create({
+      ...fields,
+      vendorId: admin.id,
+      providerType: "platform",
+      createdBy: admin.id,
+      status: "Approved",
+      isActive: true,
+      deletedAt: null,
+    });
+  }
+
+  const plan = await getLiveVendorPlan(auth, assignedVendorId);
+  await ensureCounterExists(assignedVendorId);
+  return withTransaction(async (session) => {
+    await adjustActiveCount(
+      assignedVendorId,
+      1,
+      plan.plan,
+      plan.expiresAt,
+      session
+    );
+    const [service] = await Service.create(
+      [{
+        ...fields,
+        vendorId: assignedVendorId,
+        providerType: "vendor",
+        createdBy: admin.id,
+        status: "Approved",
+        isActive: true,
+        deletedAt: null,
+      }],
+      { session }
+    );
+    if (!service) {
+      throw new Error("Admin service creation returned no service.");
+    }
+    return service;
+  });
+};
+
+export const updateAdminService = async (
+  id: string,
+  input: UpdateServiceInput
+) => {
+  const service = await Service.findOne({ _id: id, deletedAt: null }).exec();
+  if (!service) {
+    throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
+  }
+  service.set(input);
+  return service.save();
+};
 
 const findOwnedService = async (
   id: string,
@@ -459,7 +593,10 @@ export const softDeleteVendorService = async (
   });
 };
 
-export const listAdminServices = async (query: AdminServiceQuery) => {
+export const listAdminServices = async (
+  auth: Auth,
+  query: AdminServiceQuery
+) => {
   const filter: ServiceQueryFilter = {
     deletedAt: null,
     ...searchFilter(query.search, query.location),
@@ -484,7 +621,12 @@ export const listAdminServices = async (query: AdminServiceQuery) => {
     Service.countDocuments(filter).exec(),
   ]);
 
-  return paginatedResult(services, total, query.page, query.limit);
+  return paginatedResult(
+    await attachProviderInfo(auth, services),
+    total,
+    query.page,
+    query.limit
+  );
 };
 
 export const setAdminServiceStatus = async (
@@ -497,7 +639,11 @@ export const setAdminServiceStatus = async (
     if (!existing) {
       throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
     }
-    if (existing.status !== "Approved" && existing.isActive) {
+    if (
+      existing.providerType !== "platform" &&
+      existing.status !== "Approved" &&
+      existing.isActive
+    ) {
       await ensureCounterExists(existing.vendorId);
     }
   }
@@ -511,6 +657,11 @@ export const setAdminServiceStatus = async (
     }
 
     const eligibleBefore = isEligible(service);
+    if (service.providerType === "platform") {
+      service.status = status;
+      return service.save({ session });
+    }
+
     if (status === "Approved" && service.isActive) {
       const vendorPlan = await getLiveVendorPlan(auth, service.vendorId);
       if (!eligibleBefore) {
@@ -537,12 +688,28 @@ export const setAdminServiceStatus = async (
   });
 };
 
-export const softDeleteAdminService = async (id: string) => {
+export const setAdminServiceAvailability = async (
+  auth: Auth,
+  id: string,
+  isActive: boolean
+) => {
   const existing = await Service.findOne({ _id: id, deletedAt: null }).exec();
   if (!existing) {
     throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
   }
-  if (isEligible(existing)) {
+  if (existing.isActive === isActive) {
+    return existing;
+  }
+
+  const isPlatformOwned = existing.providerType === "platform";
+  const eligibleBefore = isEligible(existing);
+  const eligibleAfter = existing.status === "Approved" && isActive;
+  let plan: { plan: SubscriptionPlan; expiresAt: Date | null } | null = null;
+
+  if (!isPlatformOwned && !eligibleBefore && eligibleAfter) {
+    plan = await getLiveVendorPlan(auth, existing.vendorId);
+    await ensureCounterExists(existing.vendorId);
+  } else if (!isPlatformOwned && eligibleBefore && !eligibleAfter) {
     await ensureCounterExists(existing.vendorId);
   }
 
@@ -554,7 +721,62 @@ export const softDeleteAdminService = async (id: string) => {
       throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
     }
 
-    if (isEligible(service)) {
+    const wasEligible = isEligible(service);
+    service.isActive = isActive;
+    const isEligibleNow = isEligible(service);
+
+    if (service.providerType !== "platform" && !wasEligible && isEligibleNow) {
+      const vendorPlan =
+        plan ?? await getLiveVendorPlan(auth, service.vendorId);
+      await adjustActiveCount(
+        service.vendorId,
+        1,
+        vendorPlan.plan,
+        vendorPlan.expiresAt,
+        session
+      );
+    } else if (
+      service.providerType !== "platform" &&
+      wasEligible &&
+      !isEligibleNow
+    ) {
+      await adjustActiveCount(
+        service.vendorId,
+        -1,
+        "free",
+        null,
+        session
+      );
+    }
+
+    return service.save({ session });
+  });
+};
+
+export const softDeleteAdminService = async (id: string) => {
+  const existing = await Service.findOne({ _id: id, deletedAt: null }).exec();
+  if (!existing) {
+    throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
+  }
+  if (
+    existing.providerType !== "platform" &&
+    isEligible(existing)
+  ) {
+    await ensureCounterExists(existing.vendorId);
+  }
+
+  return withTransaction(async (session) => {
+    const service = await Service.findOne({ _id: id, deletedAt: null })
+      .session(session)
+      .exec();
+    if (!service) {
+      throw new HttpError(404, "SERVICE_NOT_FOUND", "Service was not found.");
+    }
+
+    if (
+      service.providerType !== "platform" &&
+      isEligible(service)
+    ) {
       await adjustActiveCount(
         service.vendorId,
         -1,

@@ -293,6 +293,101 @@ test("Customer can create a Pending booking with identity and vendor derived ser
   assert.equal(stored.eventDate.toISOString(), `${eventDate}T00:00:00.000Z`);
 });
 
+test("Admin platform services are bookable and visible in Admin booking management", async () => {
+  await resetData();
+  const customer = await register("Platform Booking Customer", "customer");
+  const vendor = await register("Platform Booking Vendor", "vendor");
+  const adminUser = await (
+    await auth.$context
+  ).internalAdapter.findUserByEmail(adminCredentials.email);
+  assert.ok(adminUser);
+
+  const serviceResponse = await apiRequest("/admin/services", {
+    token: adminToken,
+    body: serviceInput("WedPlan Platform Wedding Photography"),
+  });
+  assert.equal(serviceResponse.status, 201);
+  const serviceData = await serviceResponse.json() as {
+    data: { _id: string; vendorId: string; providerType: string };
+  };
+  assert.equal(serviceData.data.providerType, "platform");
+  assert.equal(serviceData.data.vendorId, adminUser.user.id);
+
+  const created = await createBooking(
+    customer.token,
+    bookingInput(serviceData.data._id)
+  );
+  assert.equal(created.status, 201);
+  const bookingId = await bookingIdFrom(created);
+  const vendorBookings = await apiRequest("/vendor/bookings", {
+    token: vendor.token,
+  });
+  assert.equal(vendorBookings.status, 200);
+  assert.equal(
+    ((await vendorBookings.json()) as {
+      data: { pagination: { total: number } };
+    }).data.pagination.total,
+    0
+  );
+
+  const adminBookings = await apiRequest(
+    "/admin/bookings?search=WedPlan%20Platform%20Wedding%20Photography&status=Pending",
+    { token: adminToken }
+  );
+  assert.equal(adminBookings.status, 200);
+  const listed = await adminBookings.json() as {
+    data: {
+      items: Array<{
+        id: string;
+        service: { providerType: string };
+        vendor: { businessName: string };
+      }>;
+      pagination: { total: number };
+    };
+  };
+  assert.equal(listed.data.pagination.total, 1);
+  assert.equal(listed.data.items[0]?.id, bookingId);
+  assert.equal(listed.data.items[0]?.service.providerType, "platform");
+  assert.equal(listed.data.items[0]?.vendor.businessName, "WedPlan");
+
+  const adminAccepted = await apiRequest(
+    `/admin/bookings/${bookingId}/accept`,
+    { token: adminToken, method: "PATCH" }
+  );
+  assert.equal(adminAccepted.status, 200);
+  const customerBookings = await apiRequest("/customer/bookings", {
+    token: customer.token,
+  });
+  assert.equal(
+    ((await customerBookings.json()) as {
+      data: { items: Array<{ status: string }> };
+    }).data.items[0]?.status,
+    "Accepted"
+  );
+
+  const vendorServiceId = await createApprovedService(vendor, "Vendor-Owned Booking");
+  const vendorBooking = await createBooking(
+    customer.token,
+    bookingInput(vendorServiceId, { eventDate: futureDate(2) })
+  );
+  assert.equal(vendorBooking.status, 201);
+  const vendorBookingId = await bookingIdFrom(vendorBooking);
+  assert.equal(
+    (await apiRequest(`/admin/bookings/${vendorBookingId}/accept`, {
+      token: adminToken,
+      method: "PATCH",
+    })).status,
+    403
+  );
+  assert.equal(
+    (await apiRequest(`/vendor/bookings/${vendorBookingId}/accept`, {
+      token: vendor.token,
+      method: "PATCH",
+    })).status,
+    200
+  );
+});
+
 test("Booking creation requires a Customer and rejects blocked, Vendor, and Admin callers", async () => {
   await resetData();
   const customer = await register("Access Customer", "customer");

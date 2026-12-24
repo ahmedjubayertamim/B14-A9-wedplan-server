@@ -102,12 +102,14 @@ Never commit `.env` or share its values.
 
 ## Demo data seed
 
-The repeatable demo seed creates six Vendor accounts, four Customer accounts,
-18 services (six each Pending, Approved, and Rejected), and eight bookings.
-Each Vendor has one approved, active service, so the Free-plan limit remains
-within bounds. It uses Better Auth email registration for accounts, the
-existing Mongoose models for services/bookings/counters, and existing project
-Unsplash image assets. It never creates an Admin or a Stripe transaction.
+The repeatable demo seed creates six Vendor accounts, eight Customer accounts,
+29 services across all six categories (21 Approved, including 18 active and
+three inactive; five Pending; three Rejected), and 18 bookings across all
+supported booking states. Free Vendors remain within the three-active-service
+limit. It uses Better Auth
+email registration and the existing Mongoose models. It never creates Admin
+accounts or writes transaction records; successful Stripe transactions can
+only come from verified webhook processing.
 
 Run the read-only preflight first; this is also the default mode:
 
@@ -120,9 +122,10 @@ and proposed insert counts. It does not print account details or secrets and
 does not write to MongoDB.
 
 Only run the write mode after explicitly approving the target database and
-proposed counts. Set `DEMO_SEED_PASSWORD` to a password that meets the existing
-Better Auth rules, `DEMO_SEED_WRITE_APPROVED=YES`, and
-`DEMO_SEED_EXPECTED_DATABASE` to the exact `MONGODB_DB_NAME`, then run:
+proposed counts. Set `DEMO_VENDOR_PASSWORD` and `DEMO_CUSTOMER_PASSWORD` to
+passwords that meet the existing Better Auth rules, set
+`DEMO_SEED_WRITE_APPROVED=YES`, and set `DEMO_SEED_EXPECTED_DATABASE` to the
+exact `MONGODB_DB_NAME`, then run:
 
 ```powershell
 npm run seed:demo -- --apply
@@ -131,8 +134,9 @@ npm run seed:demo -- --apply
 If `NODE_ENV=production`, the script additionally requires
 `DEMO_SEED_ALLOW_PRODUCTION_WRITES=YES`. Existing records are never overwritten;
 unexpected records at reserved demo emails or deterministic seed IDs stop the
-run. Service, counter, and booking inserts run in a MongoDB transaction. Keep
-all seed credentials in a private environment and never commit them.
+run. Seed accounts are never modified when they already exist. Service,
+counter, and booking inserts run in a MongoDB transaction. Keep seed
+credentials in a private environment and never commit them.
 
 ## Google OAuth
 
@@ -175,8 +179,8 @@ Public service browsing:
   (`price_asc`, `price_desc`, or `newest`), `page`, and `limit` (maximum 50).
 - `GET /api/services/featured` returns up to six newest approved, active
   services; it does not create placeholder records.
-- `GET /api/services/:id` requires a verified Bearer JWT. Customers can view
-  available services; vendors can also view their own unavailable services.
+- `GET /api/services/:id` is public for approved, active services. Unavailable
+  services are not exposed through the public detail route.
 
 Vendor operations require the Vendor role and verified identity:
 
@@ -194,6 +198,10 @@ Admin moderation requires the Admin role:
 
 - `GET /api/admin/services` supports status, availability, category, location,
   name search, sorting, and bounded pagination.
+- `POST /api/admin/services` publishes an approved, active service owned by
+  WedPlan, or an approved Vendor service when `vendorId` is provided.
+- `PATCH /api/admin/services/:id` edits service details.
+- `PATCH /api/admin/services/:id/availability` activates or deactivates it.
 - `PATCH /api/admin/services/:id/status` accepts `Approved` or `Rejected`.
 - `DELETE /api/admin/services/:id`
 
@@ -321,6 +329,13 @@ rejected, or deleted blocks new bookings but does not silently alter existing
 bookings: Pending requests remain Pending and may still be accepted or rejected
 by their Vendor, while Accepted bookings remain Accepted.
 
+Admin endpoints require a verified Bearer JWT and the Admin role:
+
+- `GET /api/admin/bookings` supports status filtering and search.
+- `PATCH /api/admin/bookings/:id/accept` and `/reject` respond only to bookings
+  for WedPlan-owned services. Vendor-owned booking requests remain under the
+  Vendor's control.
+
 Booking integration tests use an isolated in-memory MongoDB replica set and
 Better Auth's in-memory adapter. They do not connect to production data. Real
 Atlas integration, Admin CLI verification against a dedicated test database,
@@ -443,8 +458,9 @@ npm test
 ```
 
 Latest backend verification: `npm run typecheck`, `npm run build`, and
-`npm test` passed; the test suite reported 66 passing authentication, password
-reset, service, booking, Admin user-management, dashboard, upload,
-Vercel-routing, and demo seed-data tests. MongoDB tests use isolated in-memory
+`npx tsx --test --test-concurrency=1 src/**/*.test.ts` passed; the test suite
+reported 69 passing authentication, password reset, service, booking, Admin
+user-management, dashboard, upload, Vercel-routing, and demo seed-data tests.
+MongoDB tests use isolated in-memory
 replica sets; they do not verify production Atlas writes, live email delivery,
 or Stripe webhooks.

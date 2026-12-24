@@ -12,6 +12,16 @@ const serviceSchema = new Schema<ServiceEntity>(
       required: true,
       index: true,
     },
+    providerType: {
+      type: String,
+      enum: ["vendor", "platform"],
+      default: "vendor",
+      required: true,
+    },
+    createdBy: {
+      type: String,
+      default: null,
+    },
     serviceName: {
       type: String,
       required: true,

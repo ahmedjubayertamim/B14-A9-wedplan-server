@@ -22,6 +22,13 @@ const serviceFields = {
 
 export const createServiceSchema = z.object(serviceFields).strict();
 
+export const createAdminServiceSchema = z
+  .object({
+    ...serviceFields,
+    vendorId: z.string().trim().min(1).max(128).optional(),
+  })
+  .strict();
+
 export const updateServiceSchema = z
   .object({
     serviceName: serviceFields.serviceName.optional(),
@@ -77,7 +84,10 @@ export const adminServiceStatusSchema = z
   .object({ status: z.enum(["Approved", "Rejected"]) })
   .strict();
 
+export const adminServiceAvailabilitySchema = serviceAvailabilitySchema;
+
 export type CreateServiceInput = z.infer<typeof createServiceSchema>;
+export type CreateAdminServiceInput = z.infer<typeof createAdminServiceSchema>;
 export type UpdateServiceInput = z.infer<typeof updateServiceSchema>;
 export type PublicServiceQuery = z.infer<typeof publicServiceQuerySchema>;
 export type VendorServiceQuery = z.infer<typeof vendorServiceQuerySchema>;

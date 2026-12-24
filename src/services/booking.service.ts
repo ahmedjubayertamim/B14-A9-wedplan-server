@@ -1,6 +1,7 @@
 import mongoose, {
   Types,
   type HydratedDocument,
+  type QueryFilter,
 } from "mongoose";
 import type { createAuth } from "../lib/auth.js";
 import { Booking } from "../models/booking.model.js";
@@ -11,6 +12,7 @@ import type { ServiceEntity } from "../types/service.js";
 import { isResourceOwner } from "../utils/resource-ownership.js";
 import { HttpError } from "../utils/http-error.js";
 import type {
+  AdminBookingQuery,
   BookingListQuery,
   CreateBookingInput,
 } from "../validators/booking.validator.js";
@@ -38,6 +40,9 @@ const objectId = (id: string, label: string): Types.ObjectId => {
   return new Types.ObjectId(id);
 };
 
+const escapedRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const formatService = (service: ServiceRecord | null) => {
   if (!service) {
     return null;
@@ -50,6 +55,8 @@ const formatService = (service: ServiceRecord | null) => {
     price: service.price,
     location: service.location,
     images: service.images,
+    providerType:
+      service.providerType === "platform" ? "platform" : "vendor",
     status: service.status,
     isActive: service.isActive,
     deletedAt: service.deletedAt,
@@ -80,7 +87,7 @@ const getServiceDetails = async (
     _id: { $in: serviceIds },
   })
     .select(
-      "_id serviceName category description price location images status isActive deletedAt"
+      "_id vendorId providerType serviceName category description price location images status isActive deletedAt"
     )
     .lean<ServiceRecord[]>()
     .exec();
@@ -103,12 +110,15 @@ const getSafeCustomerDetails = async (
 
       const name = readField(user, "name");
       const image = readField(user, "image");
+      const businessName = readField(user, "businessName");
       return [
         customerId,
         {
           id: customerId,
           name: typeof name === "string" ? name : "",
           image: typeof image === "string" ? image : null,
+          businessName:
+            typeof businessName === "string" ? businessName : null,
         },
       ] as const;
     })
@@ -153,7 +163,7 @@ export const createCustomerBooking = async (
     deletedAt: null,
   })
     .select(
-      "_id vendorId serviceName category description price location images status isActive deletedAt"
+      "_id vendorId providerType serviceName category description price location images status isActive deletedAt"
     )
     .lean<ServiceRecord>()
     .exec();
@@ -175,11 +185,13 @@ export const createCustomerBooking = async (
   }
 
   const { internalAdapter } = await auth.$context;
-  const vendor = await internalAdapter.findUserById(service.vendorId);
+  const owner = await internalAdapter.findUserById(service.vendorId);
   if (
-    !vendor ||
-    readField(vendor, "role") !== "vendor" ||
-    readField(vendor, "isBlocked") === true
+    !owner ||
+    readField(owner, "isBlocked") === true ||
+    (service.providerType === "platform"
+      ? readField(owner, "role") !== "admin"
+      : readField(owner, "role") !== "vendor")
   ) {
     throw new HttpError(
       404,
@@ -353,6 +365,117 @@ export const listVendorBookings = async (
   return paginate(items, total, query.page, query.limit);
 };
 
+const getSafeBookingProviders = async (
+  auth: Auth,
+  bookings: BookingRecord[],
+  services: Map<string, ServiceRecord>
+) => {
+  const vendorIds = [
+    ...new Set(
+      bookings
+        .filter((booking) =>
+          services.get(String(booking.serviceId))?.providerType !== "platform"
+        )
+        .map((booking) => booking.vendorId)
+    ),
+  ];
+  const { internalAdapter } = await auth.$context;
+  const vendors = await Promise.all(
+    vendorIds.map(async (vendorId) => {
+      const user = await internalAdapter.findUserById(vendorId);
+      if (!user || readField(user, "role") !== "vendor") {
+        return [vendorId, null] as const;
+      }
+      const name = readField(user, "name");
+      const image = readField(user, "image");
+      const businessName = readField(user, "businessName");
+      return [
+        vendorId,
+        {
+          id: vendorId,
+          name: typeof name === "string" ? name : "",
+          image: typeof image === "string" ? image : null,
+          businessName:
+            typeof businessName === "string" ? businessName : null,
+        },
+      ] as const;
+    })
+  );
+  const providerById = new Map(vendors);
+  for (const booking of bookings) {
+    if (services.get(String(booking.serviceId))?.providerType === "platform") {
+      providerById.set(booking.vendorId, {
+        id: booking.vendorId,
+        name: "WedPlan",
+        image: null,
+        businessName: "WedPlan",
+      });
+    }
+  }
+  return providerById;
+};
+
+export const listAdminBookings = async (
+  auth: Auth,
+  query: AdminBookingQuery
+) => {
+  const filter: QueryFilter<BookingEntity> = {};
+  if (query.status) {
+    filter.status = query.status;
+  }
+  if (query.search) {
+    const searchRegex = new RegExp(escapedRegex(query.search), "i");
+    const serviceMatches = await Service.find({
+      serviceName: searchRegex,
+    })
+      .select("_id")
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    const searchConditions: QueryFilter<BookingEntity>[] = [
+      { eventLocation: searchRegex },
+      { message: searchRegex },
+    ];
+    if (serviceMatches.length > 0) {
+      searchConditions.push({
+        serviceId: { $in: serviceMatches.map((service) => service._id) },
+      });
+    }
+    if (mongoose.isValidObjectId(query.search)) {
+      searchConditions.push({ _id: new Types.ObjectId(query.search) });
+    }
+    filter.$or = searchConditions;
+  }
+
+  const [bookings, total] = await Promise.all([
+    Booking.find(filter)
+      .sort({ eventDate: 1, _id: 1 })
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .lean<BookingRecord[]>()
+      .exec(),
+    Booking.countDocuments(filter).exec(),
+  ]);
+  const serviceDetails = await getServiceDetails(
+    bookings.map((booking) => booking.serviceId)
+  );
+  const [customers, providers] = await Promise.all([
+    getSafeCustomerDetails(
+      auth,
+      bookings.map((booking) => booking.customerId)
+    ),
+    getSafeBookingProviders(auth, bookings, serviceDetails),
+  ]);
+
+  const items = bookings.map((booking) => ({
+    ...formatBooking(booking),
+    service:
+      formatService(serviceDetails.get(String(booking.serviceId)) ?? null),
+    customer: customers.get(booking.customerId) ?? null,
+    vendor: providers.get(booking.vendorId) ?? null,
+  }));
+  return paginate(items, total, query.page, query.limit);
+};
+
 const findVendorBooking = async (
   id: string,
   vendor: AuthenticatedUser
@@ -427,6 +550,60 @@ export const transitionVendorBooking = async (
       (await getServiceDetails([booking.serviceId])).get(
         String(booking.serviceId)
       ) ?? null
+    ),
+  };
+};
+
+export const transitionAdminBooking = async (
+  id: string,
+  admin: AuthenticatedUser,
+  status: "Accepted" | "Rejected"
+) => {
+  const bookingId = objectId(id, "BOOKING");
+  const existing = await Booking.findById(bookingId).lean<BookingRecord>().exec();
+  if (!existing) {
+    throw new HttpError(404, "BOOKING_NOT_FOUND", "Booking was not found.");
+  }
+  const service = await Service.findById(existing.serviceId)
+    .select("vendorId providerType")
+    .lean<{ vendorId: string; providerType?: string }>()
+    .exec();
+  if (
+    !service ||
+    service.providerType !== "platform" ||
+    service.vendorId !== admin.id
+  ) {
+    throw new HttpError(
+      403,
+      "FORBIDDEN",
+      "Admins can only respond to bookings for platform-owned services."
+    );
+  }
+
+  const booking = await Booking.findOneAndUpdate(
+    {
+      _id: bookingId,
+      vendorId: admin.id,
+      status: "Pending",
+    },
+    { $set: { status } },
+    { returnDocument: "after" }
+  )
+    .lean<BookingRecord>()
+    .exec();
+  if (!booking) {
+    throw new HttpError(
+      409,
+      "BOOKING_STATE_CONFLICT",
+      "Only Pending bookings can be accepted or rejected."
+    );
+  }
+
+  const serviceDetails = await getServiceDetails([booking.serviceId]);
+  return {
+    ...formatBooking(booking),
+    service: formatService(
+      serviceDetails.get(String(booking.serviceId)) ?? null
     ),
   };
 };
