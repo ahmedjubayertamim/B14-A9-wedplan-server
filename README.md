@@ -12,6 +12,27 @@ Express 5 and Better Auth API for the WedPlan wedding-planning platform.
 The local API URL is `http://localhost:5000`; the default client URL is
 `http://localhost:3000`.
 
+## Vercel deployment
+
+The API can run as a Vercel Node.js function. Deploy this directory as its own
+Vercel project; `api/[...path].ts` adapts requests to the shared Express app.
+The client project should proxy `/api/*` to this API project's HTTPS origin.
+Set `CLIENT_URL` and `BETTER_AUTH_URL` to the public client origin so Better
+Auth cookies and OAuth callbacks use the same origin as the browser.
+
+Configure these production environment variables in the Vercel project settings
+before deploying:
+
+- `NODE_ENV=production`
+- `CLIENT_URL` — public client HTTPS origin
+- `BETTER_AUTH_URL` — same public client HTTPS origin
+- `MONGODB_URI` — MongoDB Atlas URI for a replica-set deployment
+- `MONGODB_DB_NAME`
+- `BETTER_AUTH_SECRET` — a strong, independently generated secret
+
+Optional integrations require their corresponding variables documented in
+`.env.example`. Never copy local `.env` values into source control.
+
 ## Initialize the first Admin
 
 Set `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the server `.env`, then
@@ -27,6 +48,40 @@ it again with the same Admin email and password is safe; an existing non-Admin
 account at that email is not promoted.
 
 Never commit `.env` or share its values.
+
+## Demo data seed
+
+The repeatable demo seed creates six Vendor accounts, four Customer accounts,
+18 services (six each Pending, Approved, and Rejected), and eight bookings.
+Each Vendor has one approved, active service, so the Free-plan limit remains
+within bounds. It uses Better Auth email registration for accounts, the
+existing Mongoose models for services/bookings/counters, and existing project
+Unsplash image assets. It never creates an Admin or a Stripe transaction.
+
+Run the read-only preflight first; this is also the default mode:
+
+```powershell
+npm run seed:demo -- --dry-run
+```
+
+The output contains the target database name, collection counts, conflicts,
+and proposed insert counts. It does not print account details or secrets and
+does not write to MongoDB.
+
+Only run the write mode after explicitly approving the target database and
+proposed counts. Set `DEMO_SEED_PASSWORD` to a password that meets the existing
+Better Auth rules, `DEMO_SEED_WRITE_APPROVED=YES`, and
+`DEMO_SEED_EXPECTED_DATABASE` to the exact `MONGODB_DB_NAME`, then run:
+
+```powershell
+npm run seed:demo -- --apply
+```
+
+If `NODE_ENV=production`, the script additionally requires
+`DEMO_SEED_ALLOW_PRODUCTION_WRITES=YES`. Existing records are never overwritten;
+unexpected records at reserved demo emails or deterministic seed IDs stop the
+run. Service, counter, and booking inserts run in a MongoDB transaction. Keep
+all seed credentials in a private environment and never commit them.
 
 ## Google OAuth
 
@@ -92,6 +147,10 @@ vendors are limited to three such services; Premium vendors need an unexpired
 subscription. Admin approval and vendor reactivation use an atomic per-vendor
 counter within a MongoDB transaction. Configure MongoDB as a replica set (as
 with MongoDB Atlas) for these transactional operations.
+
+Authenticated image uploads use `POST /api/uploads/image`, accept JPG, PNG,
+and WebP, and are limited to 4 MB to fit within the serverless request envelope.
+Image hosting requires `IMGBB_API_KEY`.
 
 ## Booking Management API
 
@@ -316,8 +375,9 @@ describe the service availability flag independently of approval status.
 date is in the future.
 
 Admin statistics use Better Auth's existing user store and count only
-non-deleted services. Transaction or revenue statistics are intentionally not
-returned until Stripe and the Transaction model are implemented.
+non-deleted services. The Admin dashboard separately reads the total and
+history from the protected `/api/admin/transactions` endpoint. Stripe
+transactions are persisted only after verified webhook processing.
 
 ## Verification commands
 
