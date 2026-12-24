@@ -43,6 +43,12 @@ export const envSchema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
 
+  RESEND_API_KEY: optionalEnvString,
+  RESEND_FROM_EMAIL: z.preprocess(
+    (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.email().optional()
+  ),
+
   IMGBB_API_KEY: z.string().optional(),
 }).superRefine((values, ctx) => {
   if (Boolean(values.GOOGLE_CLIENT_ID) !== Boolean(values.GOOGLE_CLIENT_SECRET)) {
@@ -65,6 +71,14 @@ export const envSchema = z.object({
       code: "custom",
       path: ["ADMIN_EMAIL"],
       message: "ADMIN_NAME, ADMIN_EMAIL, and ADMIN_PASSWORD must be set together.",
+    });
+  }
+
+  if (Boolean(values.RESEND_API_KEY) !== Boolean(values.RESEND_FROM_EMAIL)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["RESEND_FROM_EMAIL"],
+      message: "RESEND_API_KEY and RESEND_FROM_EMAIL must be set together.",
     });
   }
 });

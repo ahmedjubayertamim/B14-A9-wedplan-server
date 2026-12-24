@@ -17,8 +17,10 @@ import {
   oauthRoleSchema,
   oauthRoleFromServerContext,
   profileUpdateSchema,
+  resetPasswordInputSchema,
   signUpInputSchema,
 } from "../validators/auth.validator.js";
+import { sendPasswordResetEmail } from "../modules/email/resend-email.service.js";
 
 type AuthOverrides = Pick<
   BetterAuthOptions,
@@ -75,6 +77,10 @@ export const createAuth = (
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,
+      revokeSessionsOnPasswordReset: true,
+      ...(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL
+        ? { sendResetPassword: sendPasswordResetEmail }
+        : {}),
     },
 
     user: {
@@ -201,6 +207,22 @@ export const createAuth = (
 
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/reset-password") {
+          const validation =
+            resetPasswordInputSchema.safeParse(ctx.body);
+
+          if (!validation.success) {
+            throw new APIError("BAD_REQUEST", {
+              message:
+                validation.error.issues[0]?.message ??
+                "Password details are invalid.",
+            });
+          }
+
+          ctx.body = validation.data;
+          return;
+        }
+
         // Protect account privileges and subscription
         // identity during profile updates.
         if (ctx.path === "/update-user") {

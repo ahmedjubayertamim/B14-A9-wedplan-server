@@ -9,6 +9,17 @@ export const signUpInputSchema = z.object({
   role: z.enum(["customer", "vendor"]).default("customer"),
 });
 
+const passwordSchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters long.")
+  .regex(/[a-z]/, "Password must contain a lowercase letter.")
+  .regex(/[A-Z]/, "Password must contain an uppercase letter.");
+
+export const resetPasswordInputSchema = z.object({
+  newPassword: passwordSchema,
+  token: z.string().min(1, "Password reset token is required."),
+}).strict();
+
 export const oauthRoleSchema = z.enum(["customer", "vendor"]);
 
 export const oauthRoleFromServerContext = (

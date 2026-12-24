@@ -14,6 +14,8 @@ process.env.BETTER_AUTH_SECRET =
   "isolated-test-secret-that-is-never-used-outside-tests-123456";
 process.env.GOOGLE_CLIENT_ID = "";
 process.env.GOOGLE_CLIENT_SECRET = "";
+process.env.RESEND_API_KEY = "re_test_key";
+process.env.RESEND_FROM_EMAIL = "no-reply@example.com";
 process.env.ADMIN_NAME = "";
 process.env.ADMIN_EMAIL = "";
 process.env.ADMIN_PASSWORD = "";
@@ -34,6 +36,30 @@ await new Promise<void>((resolve, reject) => {
 
 const baseURL = `http://127.0.0.1:${port}`;
 process.env.BETTER_AUTH_URL = baseURL;
+
+type ResendMessage = {
+  from: string;
+  to: string[];
+  subject: string;
+  html: string;
+  text: string;
+};
+
+const originalFetch = globalThis.fetch;
+const resendMessages: ResendMessage[] = [];
+
+globalThis.fetch = async (input, init) => {
+  const requestUrl = input instanceof Request ? input.url : input.toString();
+  if (requestUrl === "https://api.resend.com/emails") {
+    resendMessages.push(JSON.parse(String(init?.body)) as ResendMessage);
+    return new Response(JSON.stringify({ id: "test-email-id" }), {
+      status: 201,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  return originalFetch(input, init);
+};
 
 const [
   { createAuth },
@@ -112,6 +138,7 @@ let adminCookie = "";
 let adminJWT = "";
 
 after(async () => {
+  globalThis.fetch = originalFetch;
   await new Promise<void>((resolve, reject) => {
     (server as Server).close((error) => error ? reject(error) : resolve());
   });
@@ -144,6 +171,21 @@ test("Google credentials must be configured as a pair", () => {
       ...requiredEnvironment,
       GOOGLE_CLIENT_ID: "test-client-id",
       GOOGLE_CLIENT_SECRET: "test-client-secret",
+    }).success,
+    true
+  );
+  assert.equal(
+    envSchema.safeParse({
+      ...requiredEnvironment,
+      RESEND_API_KEY: "test-key",
+    }).success,
+    false
+  );
+  assert.equal(
+    envSchema.safeParse({
+      ...requiredEnvironment,
+      RESEND_API_KEY: "test-key",
+      RESEND_FROM_EMAIL: "no-reply@example.com",
     }).success,
     true
   );
@@ -617,6 +659,71 @@ test("resource ownership compares the resource owner with verified identity", ()
   assert.equal(isResourceOwner("customer-id", { id: "customer-id" }), true);
   assert.equal(isResourceOwner("other-id", { id: "customer-id" }), false);
   assert.equal(isResourceOwner("customer-id", undefined), false);
+});
+
+test("password reset emails are sent securely and reset tokens are single-use", async () => {
+  resendMessages.length = 0;
+  const redirectTo = "http://localhost:3000/reset-password";
+
+  const request = await callAuth("/request-password-reset", {
+    body: {
+      email: "vendor-auth-test@example.com",
+      redirectTo,
+    },
+  });
+  assert.equal(request.status, 200);
+  const requestData = await request.json() as { message: string };
+  assert.match(requestData.message, /exists in our system/i);
+  assert.equal(resendMessages.length, 1);
+  assert.deepEqual(resendMessages[0]?.to, ["vendor-auth-test@example.com"]);
+
+  const resetLink = resendMessages[0]?.text.match(
+    /Reset your password: (https?:\/\/\S+)/
+  )?.[1];
+  assert.ok(resetLink);
+
+  const callback = await fetch(resetLink, { redirect: "manual" });
+  assert.ok(callback.status >= 300 && callback.status < 400);
+  const callbackLocation = callback.headers.get("location");
+  assert.ok(callbackLocation);
+  const resetUrl = new URL(callbackLocation);
+  assert.equal(resetUrl.origin, "http://localhost:3000");
+  assert.equal(resetUrl.pathname, "/reset-password");
+  const token = resetUrl.searchParams.get("token");
+  assert.ok(token);
+
+  const invalidPassword = await callAuth("/reset-password", {
+    body: { newPassword: "weak", token },
+  });
+  assert.equal(invalidPassword.status, 400);
+
+  const reset = await callAuth("/reset-password", {
+    body: { newPassword: "Wedding9NewPassword", token },
+  });
+  assert.equal(reset.status, 200);
+
+  const login = await callAuth("/sign-in/email", {
+    body: {
+      email: "vendor-auth-test@example.com",
+      password: "Wedding9NewPassword",
+    },
+  });
+  assert.equal(login.status, 200);
+
+  const reusedToken = await callAuth("/reset-password", {
+    body: { newPassword: "Wedding10AnotherPassword", token },
+  });
+  assert.notEqual(reusedToken.status, 200);
+
+  const unknownAccount = await callAuth("/request-password-reset", {
+    body: {
+      email: "unknown-reset@example.com",
+      redirectTo,
+    },
+  });
+  assert.equal(unknownAccount.status, 200);
+  assert.deepEqual(await unknownAccount.json(), requestData);
+  assert.equal(resendMessages.length, 1);
 });
 
 test("OAuth role selection rejects Admin and accepts only public roles", async () => {
