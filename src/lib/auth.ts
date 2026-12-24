@@ -20,11 +20,12 @@ import {
   resetPasswordInputSchema,
   signUpInputSchema,
 } from "../validators/auth.validator.js";
-import { sendPasswordResetEmail } from "../modules/email/resend-email.service.js";
+import { sendPasswordResetEmail } from "../modules/email/password-reset-email.service.js";
+import { PASSWORD_RESET_TOKEN_TTL_SECONDS } from "../modules/email/password-reset-email.js";
 
 type AuthOverrides = Pick<
   BetterAuthOptions,
-  "baseURL" | "database" | "plugins" | "secret"
+  "baseURL" | "database" | "plugins" | "secret" | "rateLimit"
 >;
 
 const normalizeRole = (
@@ -78,9 +79,31 @@ export const createAuth = (
       enabled: true,
       minPasswordLength: 8,
       revokeSessionsOnPasswordReset: true,
-      ...(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL
-        ? { sendResetPassword: sendPasswordResetEmail }
-        : {}),
+      resetPasswordTokenExpiresIn: PASSWORD_RESET_TOKEN_TTL_SECONDS,
+      // Always registered so request-password-reset returns the same generic
+      // response for known and unknown accounts even before email credentials
+      // are configured.
+      sendResetPassword: sendPasswordResetEmail,
+    },
+
+    // Database-backed rate limiting works across serverless instances.
+    // Disabled by default in isolated test suites; dedicated security tests
+    // explicitly enable it with tight rules.
+    rateLimit: overrides.rateLimit ?? {
+      enabled: env.NODE_ENV !== "test",
+      storage: "database",
+      window: 10,
+      max: 100,
+      customRules: {
+        "/request-password-reset": {
+          window: 15 * 60,
+          max: 5,
+        },
+        "/reset-password": {
+          window: 15 * 60,
+          max: 10,
+        },
+      },
     },
 
     user: {

@@ -4,6 +4,7 @@ export const signUpInputSchema = z.object({
   password: z
     .string()
     .min(8, "Password must be at least 8 characters long.")
+    .max(128, "Password cannot exceed 128 characters.")
     .regex(/[a-z]/, "Password must contain a lowercase letter.")
     .regex(/[A-Z]/, "Password must contain an uppercase letter."),
   role: z.enum(["customer", "vendor"]).default("customer"),
@@ -12,6 +13,7 @@ export const signUpInputSchema = z.object({
 const passwordSchema = z
   .string()
   .min(8, "Password must be at least 8 characters long.")
+  .max(128, "Password cannot exceed 128 characters.")
   .regex(/[a-z]/, "Password must contain a lowercase letter.")
   .regex(/[A-Z]/, "Password must contain an uppercase letter.");
 
