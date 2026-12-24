@@ -49,6 +49,20 @@ export const envSchema = z.object({
     z.email().optional()
   ),
 
+  // Optional SMTP fallback (e.g. Gmail SMTP with an App Password).
+  // Use 465 for implicit TLS or 587 for STARTTLS.
+  SMTP_HOST: optionalEnvString,
+  SMTP_PORT: z.preprocess(
+    (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.coerce.number().int().min(1).max(65535).optional()
+  ),
+  SMTP_USER: optionalEnvString,
+  SMTP_PASS: optionalEnvString,
+  SMTP_FROM: z.preprocess(
+    (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.email().optional()
+  ),
+
   IMGBB_API_KEY: z.string().optional(),
 }).superRefine((values, ctx) => {
   if (Boolean(values.GOOGLE_CLIENT_ID) !== Boolean(values.GOOGLE_CLIENT_SECRET)) {
@@ -79,6 +93,29 @@ export const envSchema = z.object({
       code: "custom",
       path: ["RESEND_FROM_EMAIL"],
       message: "RESEND_API_KEY and RESEND_FROM_EMAIL must be set together.",
+    });
+  }
+
+  const smtpValues = [
+    values.SMTP_HOST,
+    values.SMTP_PORT,
+    values.SMTP_USER,
+    values.SMTP_PASS,
+    values.SMTP_FROM,
+  ];
+  const providedSmtpValues = smtpValues.filter(
+    (value) => value !== undefined
+  ).length;
+
+  if (
+    providedSmtpValues !== 0 &&
+    providedSmtpValues !== smtpValues.length
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["SMTP_HOST"],
+      message:
+        "SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM must be set together.",
     });
   }
 });
