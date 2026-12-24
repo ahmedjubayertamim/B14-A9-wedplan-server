@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import test, { after } from "node:test";
 import { memoryAdapter } from "better-auth/adapters/memory";
+import { MAX_IMAGE_UPLOAD_BYTES } from "../modules/uploads/upload.middleware.js";
 
 // Isolated test environment
 process.env.NODE_ENV = "test";
@@ -65,6 +66,7 @@ const auth = createAuth({
     session: [],
     verification: [],
     jwks: [],
+    rateLimit: [],
   }),
 
   secret: process.env.BETTER_AUTH_SECRET,
@@ -319,9 +321,9 @@ test("upload rejects fake image content", async () => {
 });
 
 // Test 7: File size limit
-test("upload rejects files larger than 5 MB", async () => {
+test("upload rejects files larger than 4 MB", async () => {
   const oversizedFile = Buffer.alloc(
-    5 * 1024 * 1024 + 1
+    MAX_IMAGE_UPLOAD_BYTES + 1
   );
 
   const response = await fetch(uploadURL, {
