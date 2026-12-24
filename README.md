@@ -33,6 +33,57 @@ before deploying:
 Optional integrations require their corresponding variables documented in
 `.env.example`. Never copy local `.env` values into source control.
 
+## Forgot Password and Reset Password
+
+Password recovery uses the existing Better Auth email/password endpoints and
+MongoDB collections (`user`, `account`, `session`, `verification`, `rateLimit`);
+no password hashes are written manually.
+
+- `POST /api/auth/request-password-reset` creates a single-use verification
+  token with a 30-minute expiry (`resetPasswordTokenExpiresIn`), then sends a
+  branded WedPlan email with a **Reset Password** button, instructions,
+  expiration notice, and an unsolicited-request security warning. The callback
+  URL is `${BETTER_AUTH_URL}/reset-password/:token?callbackURL=<CLIENT_URL>/reset-password`
+  and Better Auth redirects valid tokens to the frontend `/reset-password?token=...`
+  (and invalid/expired ones to `?error=INVALID_TOKEN`).
+- `POST /api/auth/reset-password` enforces the shared password policy
+  (8–128 characters, at least one uppercase and one lowercase letter) and
+  consumes the token atomically. Better Auth hashes the new password and
+  revokes all existing sessions (`revokeSessionsOnPasswordReset: true`).
+- Both existing and unknown emails return the identical generic message to
+  prevent account enumeration, including when no email provider is configured.
+- Rate limiting is database-backed across serverless instances
+  (`rateLimit` storage: `database`; max 5 reset requests per 15 minutes per IP).
+- Roles, blocked status, and subscription privileges are never modified by a
+  password reset. Blocked users still cannot create sessions or call protected
+  APIs. Google-only accounts can adopt a password through the standard Better
+  Auth reset flow while retaining their Google account and role.
+- Reset tokens and URLs are never written to application logs.
+
+### Email provider setup
+
+Choose one provider (Resend is preferred on Vercel because it delivers over a
+single HTTPS request instead of holding an SMTP socket open):
+
+1. **Resend (recommended)** — verify your sending domain in Resend, then set
+   both variables in the server environment (local `.env` or Vercel project
+   settings, Production/Preview/Development as needed):
+   - `RESEND_API_KEY` — your Resend API key
+   - `RESEND_FROM_EMAIL` — verified sender address, e.g. `no-reply@yourdomain.com`
+2. **SMTP fallback (optional)** — set all five variables together:
+   - `SMTP_HOST` — e.g. `smtp.gmail.com`
+   - `SMTP_PORT` — `465` (implicit TLS) or `587` (STARTTLS)
+   - `SMTP_USER` — SMTP account username / Gmail address
+   - `SMTP_PASS` — Gmail **App Password** (requires 2-Step Verification; never
+     your account password)
+   - `SMTP_FROM` — verified sender email address
+
+When both are configured, Resend takes precedence. Environment validation
+rejects partially configured provider groups. Never commit real credentials.
+Gmail SMTP is not recommended for serverless production because concurrent
+connections and handshake timeouts can cause intermittent failures; use a
+transactional provider such as Resend or Postmark instead.
+
 ## Initialize the first Admin
 
 Set `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the server `.env`, then
@@ -107,6 +158,10 @@ guide](https://better-auth.com/docs/authentication/google) for provider details.
 ## Authentication and profile endpoints
 
 - Better Auth endpoints: `/api/auth/*`
+- Request a password-reset email with Better Auth's
+  `POST /api/auth/request-password-reset`; the client redirects the single-use
+  token to `/reset-password`.
+- Complete a reset with Better Auth's `POST /api/auth/reset-password`.
 - Current API profile: `GET /api/me` with a verified Bearer JWT
 - Update name/image/vendor business name through Better Auth's existing
   `POST /api/auth/update-user` endpoint using the Better Auth session.
@@ -388,6 +443,8 @@ npm test
 ```
 
 Latest backend verification: `npm run typecheck`, `npm run build`, and
-`npm test` passed; the test suite reported 40 passing authentication, service,
-booking, Admin user-management, and dashboard tests. MongoDB tests use isolated
-in-memory replica sets; they do not verify the production Atlas deployment.
+`npm test` passed; the test suite reported 66 passing authentication, password
+reset, service, booking, Admin user-management, dashboard, upload,
+Vercel-routing, and demo seed-data tests. MongoDB tests use isolated in-memory
+replica sets; they do not verify production Atlas writes, live email delivery,
+or Stripe webhooks.
