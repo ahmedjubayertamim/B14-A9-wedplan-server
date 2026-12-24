@@ -64,6 +64,7 @@ const auth = createAuth({
     session: [],
     verification: [],
     jwks: [],
+    rateLimit: [],
   }),
   secret: process.env.BETTER_AUTH_SECRET,
 });

@@ -87,6 +87,7 @@ const createMemoryDatabase = () => ({
   session: [],
   verification: [],
   jwks: [],
+  rateLimit: [],
 });
 
 const auth = createAuth({
