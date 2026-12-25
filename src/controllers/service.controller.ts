@@ -1,4 +1,4 @@
-import type { Request, RequestHandler, Response } from "express";
+﻿import type { Request, RequestHandler, Response } from "express";
 import { z } from "zod";
 import type { AuthenticatedUser } from "../types/auth.js";
 import { HttpError } from "../utils/http-error.js";
@@ -147,7 +147,7 @@ export const patchVendorService: RequestHandler = async (req, res) => {
   if (!id) {
     return;
   }
-  const input = parseInput(updateServiceSchema, req.body, res);
+  const input = parseInput(updateAdminServiceSchema, req.body, res);
   if (!input) {
     return;
   }
@@ -212,18 +212,19 @@ export const postAdminService = (auth: Auth): RequestHandler =>
     res.status(201).json({ success: true, data: service });
   };
 
-export const patchAdminService: RequestHandler = async (req, res) => {
+export const patchAdminService = (auth: Auth): RequestHandler =>
+  async (req, res) => {
   const id = parseServiceId(req, res);
   if (!id) {
     return;
   }
-  const input = parseInput(updateServiceSchema, req.body, res);
+  const input = parseInput(updateAdminServiceSchema, req.body, res);
   if (!input) {
     return;
   }
-  const service = await updateAdminService(id, input);
+  const service = await updateAdminService(auth, id, input);
   res.status(200).json({ success: true, data: service });
-};
+  };
 
 export const patchAdminServiceAvailability = (auth: Auth): RequestHandler =>
   async (req, res) => {
@@ -265,3 +266,5 @@ export const deleteAdminService: RequestHandler = async (req, res) => {
   const service = await softDeleteAdminService(id);
   res.status(200).json({ success: true, data: service });
 };
+
+

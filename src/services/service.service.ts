@@ -1,4 +1,4 @@
-import mongoose, {
+﻿import mongoose, {
   type ClientSession,
   type HydratedDocument,
 } from "mongoose";
@@ -190,12 +190,12 @@ const publicSort = (
   sort: PublicServiceQuery["sort"]
 ): Record<string, 1 | -1> => {
   if (sort === "price_asc") {
-    return { price: 1, _id: 1 };
+    return { isFeatured: -1, price: 1, _id: 1 };
   }
   if (sort === "price_desc") {
-    return { price: -1, _id: 1 };
+    return { isFeatured: -1, price: -1, _id: 1 };
   }
-  return { createdAt: -1, _id: -1 };
+  return { isFeatured: -1, createdAt: -1, _id: -1 };
 };
 
 const paginatedResult = <T>(
@@ -370,53 +370,65 @@ export const createVendorService = (
 ) =>
   Service.create({
     ...input,
+    shortDescription: input.shortDescription ?? "",
+    isFeatured: input.isFeatured === true,
     vendorId,
     providerType: "vendor",
     createdBy: vendorId,
     status: "Pending",
     isActive: true,
     deletedAt: null,
-  });
+  } as any);
 
 export const createAdminService = async (
   auth: Auth,
   admin: AuthenticatedUser,
   input: CreateAdminServiceInput
 ) => {
-  const { vendorId: assignedVendorId, ...fields } = input;
+  const { vendorId: assignedVendorId, isActive, ...fields } = input;
+  const resolvedIsActive = isActive ?? true;
+  const payloadBase = {
+    ...fields,
+    shortDescription: fields.shortDescription ?? "",
+    isFeatured: fields.isFeatured === true,
+  };
 
   if (!assignedVendorId) {
     return Service.create({
-      ...fields,
+      ...payloadBase,
       vendorId: admin.id,
       providerType: "platform",
       createdBy: admin.id,
       status: "Approved",
-      isActive: true,
+      isActive: resolvedIsActive,
       deletedAt: null,
-    });
+    } as any);
   }
 
   const plan = await getLiveVendorPlan(auth, assignedVendorId);
   await ensureCounterExists(assignedVendorId);
   return withTransaction(async (session) => {
-    await adjustActiveCount(
-      assignedVendorId,
-      1,
-      plan.plan,
-      plan.expiresAt,
-      session
-    );
+    if (resolvedIsActive) {
+      await adjustActiveCount(
+        assignedVendorId,
+        1,
+        plan.plan,
+        plan.expiresAt,
+        session
+      );
+    }
     const [service] = await Service.create(
-      [{
-        ...fields,
-        vendorId: assignedVendorId,
-        providerType: "vendor",
-        createdBy: admin.id,
-        status: "Approved",
-        isActive: true,
-        deletedAt: null,
-      }],
+      [
+        {
+          ...payloadBase,
+          vendorId: assignedVendorId,
+          providerType: "vendor",
+          createdBy: admin.id,
+          status: "Approved",
+          isActive: resolvedIsActive,
+          deletedAt: null,
+        } as any,
+      ],
       { session }
     );
     if (!service) {
@@ -425,7 +437,6 @@ export const createAdminService = async (
     return service;
   });
 };
-
 export const updateAdminService = async (
   id: string,
   input: UpdateServiceInput
@@ -793,3 +804,10 @@ export const softDeleteAdminService = async (id: string) => {
 
 export const isValidServiceObjectId = (id: string): boolean =>
   mongoose.isValidObjectId(id);
+
+
+
+
+
+
+

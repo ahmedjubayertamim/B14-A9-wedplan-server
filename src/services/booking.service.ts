@@ -50,6 +50,7 @@ const formatService = (service: ServiceRecord | null) => {
   return {
     id: String(service._id),
     serviceName: service.serviceName,
+    shortDescription: service.shortDescription ?? "",
     category: service.category,
     description: service.description,
     price: service.price,
@@ -59,6 +60,7 @@ const formatService = (service: ServiceRecord | null) => {
       service.providerType === "platform" ? "platform" : "vendor",
     status: service.status,
     isActive: service.isActive,
+    isFeatured: service.isFeatured === true,
     deletedAt: service.deletedAt,
   };
 };

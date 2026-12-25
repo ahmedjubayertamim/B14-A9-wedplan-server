@@ -22,6 +22,7 @@ export interface ServiceEntity {
   providerType?: ServiceProviderType;
   createdBy?: string;
   serviceName: string;
+  shortDescription?: string;
   category: ServiceCategory;
   description: string;
   price: number;
@@ -29,6 +30,7 @@ export interface ServiceEntity {
   images: string[];
   status: ServiceStatus;
   isActive: boolean;
+  isFeatured?: boolean;
   deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;

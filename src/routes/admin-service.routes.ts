@@ -1,4 +1,4 @@
-import { Router } from "express";
+﻿import { Router } from "express";
 import type { createAuth } from "../lib/auth.js";
 import {
   deleteAdminService,
@@ -22,10 +22,11 @@ export const createAdminServiceRouter = (auth: Auth): Router => {
   router.use(requireAuth, requireAdmin);
   router.get("/", getAdminServiceList(auth));
   router.post("/", postAdminService(auth));
-  router.patch("/:id", patchAdminService);
+  router.patch("/:id", patchAdminService(auth));
   router.patch("/:id/availability", patchAdminServiceAvailability(auth));
   router.patch("/:id/status", patchAdminServiceStatus(auth));
   router.delete("/:id", deleteAdminService);
 
   return router;
 };
+

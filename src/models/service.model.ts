@@ -28,6 +28,12 @@ const serviceSchema = new Schema<ServiceEntity>(
       trim: true,
       maxlength: 120,
     },
+    shortDescription: {
+      type: String,
+      trim: true,
+      maxlength: 240,
+      default: "",
+    },
     category: {
       type: String,
       enum: SERVICE_CATEGORIES,
@@ -68,6 +74,11 @@ const serviceSchema = new Schema<ServiceEntity>(
       type: Boolean,
       required: true,
       default: true,
+    },
+    isFeatured: {
+      type: Boolean,
+      required: true,
+      default: false,
     },
     deletedAt: {
       type: Date,
